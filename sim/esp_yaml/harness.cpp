@@ -923,6 +923,20 @@ static met::Weather weather_for(const Live &c) {
   return w;
 }
 
+// Whether act i is a feature that never comes by lot in c's scene (its lots are 0), only when asked for in the
+// select, like the heath's visitors
+static bool asked_only(int i, const Live &c) {
+  const live::Act &a = live::ACTS[i];
+  if (a.rank != live::FEATURE || !a.lots)
+    return false;
+  static SceneBuf sc;
+  met::Options o{};
+  o.ground = c.ground;
+  o.heater_pct = c.heat;
+  met::build(sc.s, weather_for(c), c.lat, c.lon, c.t, false, oslo_offset, o);
+  return a.lots(sc.s) <= 0;
+}
+
 // The weather picture for c, drawn again from its weather, time and landscape
 static void weather_of(const Live &c) {
   met::animate(false);
@@ -936,6 +950,10 @@ static void weather_of(const Live &c) {
   for (int i : acts_of(c.want))
     live::R.only |= 1ull << i;
   live::R.pin = -1;
+  // a feature that never comes by lot, like the heath's visitors, is on when asked for in the select: pinned
+  for (int i : acts_of(c.want))
+    if (asked_only(i, c))
+      live::R.pin = i;
   pic::show("weather");
   met::animate(true);
 }
@@ -3484,6 +3502,7 @@ static void met_date_line() {
 #include "live_town.inc"
 #include "live_days.inc"
 #include "live_rare.inc"
+#include "live_heath.inc"
 #include "live_texts.inc"
 #include "live_cast.inc"
 
@@ -4990,6 +5009,7 @@ int main(int argc, char **argv) {
   live_rare();
   live_texts();
   live_kept();
+  live_heath();
   live_cast();
   live_cast_costs();
   live_costs();

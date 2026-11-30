@@ -42,9 +42,10 @@ static void live_cast() {
   live::R.only = ~0ull;
   live::R.pin = -1;
 
-  // Through a year of all weathers in all four landscapes, with the forecast and without: the acts never take more
+  // Through a year of all weathers in all the landscapes, with the forecast and without: the acts never take more
   // than the panel has, no two draw the same part of the picture, two features at the most, the same cast each time
-  // it's asked for, and every act comes on some time
+  // it's asked for, and every act that can come by lot comes on some time (the ones that never do, like the heath's
+  // visitors, are on only when asked for in the select, see live_heath() for those)
   struct Sky {
     const char *symbol;
     float high, mid, low, rain, fog;
@@ -53,12 +54,12 @@ static void live_cast() {
                               {"partlycloudy_day", 0, 30, 0, 0, 0}, {"cloudy", 0, 60, 80, 0, 0},
                               {"rain", 0, 70, 90, 1.5f, 0},         {"heavysnow", 0, 90, 100, 3, 0},
                               {"rainandthunder", 0, 80, 90, 3, 0},  {"fog", 0, 0, 0, 0, 70}};
-  std::set<int> came;
+  std::set<int> came, by_lot;
   int scenes = 0, over = 0, shared = 0, crowded = 0, unsteady = 0;
   std::string worst;
   for (int day = 0; day < 365; day++)
     for (int hour : {0, 6, 10, 13, 17, 21})
-      for (int g = 0; g < 4; g++) {
+      for (int g = 0; g < (int) std::size(met::GROUNDS); g++) {
         const Sky &sky = SKIES[(day * 7 + hour + g * 3) % 8];
         bool snow = !strcmp(sky.symbol, "heavysnow"), north = day % 4 == 0;
         Live c = {"",
@@ -84,6 +85,9 @@ static void live_cast() {
           const met::Scene &s = cast_scene(c, forecast, north ? 8.0f : NAN);
           live::Room spare{}, all{}, whole = live::whole(s);
           std::vector<live::On> cast = live::choose(s, &spare);
+          for (int i = 0; i < live::NACTS; i++)
+            if (!live::ACTS[i].lots || live::ACTS[i].lots(s) > 0)
+              by_lot.insert(i);
           uint16_t parts = 0;
           int features = 0;
           for (const live::On &o : cast) {
@@ -108,7 +112,7 @@ static void live_cast() {
             "than %d features, %d not the same when asked for again",
             scenes, over, worst.c_str(), shared, crowded, live::LINES, unsteady);
   for (int i = 0; i < live::NACTS; i++)
-    CHECK_MSG(came.count(i), "%s never comes on in a year", live::ACTS[i].name);
+    CHECK_MSG(came.count(i) || !by_lot.count(i), "%s never comes on in a year", live::ACTS[i].name);
 
   // a line's turns are 20 to 40 minutes, and the two lines change at different minutes
   std::set<uint32_t> changes[2];

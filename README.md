@@ -10,7 +10,7 @@ from Home Assistant: sensors, switches, messages, pictures and the weather.
 > This is a hobby project, not made by or affiliated with Flexit. You flash it at your own risk, see the
 > [disclaimer](#disclaimer).
 
-<p align="center"><img src="https://github.com/MSkjel/flexit-ci600-firmware/raw/screens/readme/tour.png" width="560" alt="The home screen's views: overview, air flow, trends, sensors, comfort and smart home"></p>
+<p align="center"><img src="https://github.com/MSkjel/flexit-ci600-firmware/raw/screens/readme/tour.png" width="560" alt="The home screen's views: dashboard, airflow, trends, sensors, comfort and smart home"></p>
 
 - [What it does](#what-it-does)
 - [Installing](#installing)
@@ -41,57 +41,46 @@ Everything the stock panel does:
 
 Plus:
 
-- Home screen views: an overview with tiles you pick, the air flow through the unit, and 24 h temperature charts
+- Home screen views: a dashboard with tiles you pick, the airflow through the unit, and 24 h temperature charts
 - Three themes, a night mode with its own hours, brightness and theme, and a screensaver
 - Help for every setting on the ? key
 - Key lock
 - Settings for when the three lights are on
 - English and Norwegian
+- Advanced > Processor speed: up to 128 MHz instead of 72, past the chip's rating, so screens draw faster. The panel
+  tries it out first and goes back by itself if it crashes or you don't confirm it
 
 With an ESP:
 
 - Any Home Assistant sensor, switch, number, button or text on the panel. You pick them in the ESP config.
-- 24 h charts of the ESP's sensors, like CO₂ and humidity
-- Messages from Home Assistant
-- A picture, photo, animation or the local weather (MET Norway) as the screensaver
+- 24 h charts of the ESP's sensors, like CO2 and humidity
+- Messages from Home Assistant, which can keep the panel awake until they're closed
+- A picture, photo, animation or the local weather (MET Norway) as the screensaver, or NASA's newest from Mars, the
+  Earth and its probes
+- Lines of your own on the screensaver, like the humidity in the bathroom
+- The panel's screen as a camera in Home Assistant
 - The clock from Home Assistant, and panel updates from Home Assistant
 
 ## Installing
 
-Works on a stock panel, nothing to open. Grab `ci600.fxup` from the
-[latest release](https://github.com/MSkjel/flexit-ci600-firmware/releases/latest) and send it to the panel one of
-these ways:
+Works on a stock panel, nothing to open. There are two ways, both in [docs/flashing.md](docs/flashing.md) along with
+what to do when it doesn't work:
 
-**From Home Assistant (ESP).** Add `packages/panel.yaml` and `packages/panel/update.yaml` to the ESP config and
-press **Flash Panel Firmware**. It fetches the latest release by itself. A stock panel is at address 1, so the ESP
-has to be at 2 until the panel is flashed. The new panel comes up at 3, so move the ESP to 1 then. To flash a file
-you downloaded, point **Panel Firmware URL** at it, e.g. `http://homeassistant.local:8123/local/ci600.fxup` for a
-file in `/config/www`, or run `python3 tools/fxserve.py ci600.fxup` and use the URL it prints.
+- **From Home Assistant,** through the ESP, which fetches the
+  [latest release](https://github.com/MSkjel/flexit-ci600-firmware/releases/latest) by itself.
+- **With a USB RS-485 adapter** from a PC, and `ci600.fxup` from the latest release.
 
-**USB-RS485 adapter.** Hook it up to the panel's bus and run:
-
-    uv run --with pyserial tools/fxupload.py --port /dev/ttyUSB0 ci600.fxup
-
-A stock panel is always at address 1. For one that isn't, add `--panel-addr N`. On Windows the port is something
-like `COM3`. The bootloader answers at address 1, so unplug the ESP (or whatever else is at 1) or move it to
-another address before flashing.
-
-The screen goes dark with all three lights on for a few minutes. When it's back:
-
-1. Restart the ventilation unit (power off and on). The CX60, the unit's controller, only looks for panels when
-   it starts.
-2. Do the [first setup](#first-setup). Every update wipes the panel's own settings, since the bootloader erases
-   all of its flash. Stuff the unit keeps, like fan speeds, setpoint and the week program, is untouched.
-
-More on flashing, and what to do when it doesn't work, in [docs/flashing.md](docs/flashing.md).
+Read [Before you start](docs/flashing.md#before-you-start) first: only stock 7.x has been tested, and going back to
+stock isn't easy.
 
 ## First setup
 
 OK on the home screen opens the menu.
 
-- **System > Panel address:** 1 without an ESP, 3 if the ESP is at 1. The CX60 only runs the week program and
-  the boost timer if something answers at 1, and only takes the setpoint and NORMAL fan speeds from the lowest
-  address. Restart the unit after changing it.
+- **System > Panel address:** 1 without an ESP, 3 if the ESP is at 1. The CX60, the unit's controller, only runs
+  the week program and the boost timer if something answers at 1, and only takes the setpoint and NORMAL fan
+  speeds from the lowest address. Restart the unit (power off and on) after changing it, the CX60 only looks for
+  panels when it starts.
 - **System > Equipment:** make it match your unit (ESP, cooling). EC fans and water heater come from the unit's
   DIP switches.
 - **Display:** language and theme.
@@ -101,18 +90,18 @@ OK on the home screen opens the menu.
 
 | Key | Does |
 |---|---|
-| ▲ ▼ | Move or change a value. Fan speed on the home screen. |
+| Up, down | Move or change a value. Fan speed on the home screen. |
 | OK | Open or save. Menu on the home screen. |
-| ◀ | Back. Next view on the home screen. |
+| Back | Back, hold it to go home. Next view on the home screen. |
 | ? | Help. Hold 3 s to lock or unlock the keys. |
 
 The bottom line shows what the keys do. Stuff that can't be undone wants OK held for 2 s.
 
 ## Troubleshooting
 
-**"No contact with the unit" or empty values.** Restart the ventilation unit, it only finds panels at start-up.
-Make sure nothing else on the bus (another panel, the ESP) has the same address. System > Bus shows the traffic.
-If *Polls to this panel* stays at 0 after a restart, check the wiring.
+**"No contact with the unit" or empty values.** Restart the ventilation unit. Make sure nothing else on the bus
+(another panel, the ESP) has the same address. System > Bus shows the traffic. If *Polls to this panel* stays at 0
+after a restart, check the wiring.
 
 **Setpoint or a NORMAL fan speed jumps back.** Only the lowest address can change those. Put the panel at 1, or
 change them from Home Assistant if the ESP is at 1.
@@ -123,12 +112,11 @@ menu, the clock is right, and that something is at address 1. The CX60 only runs
 **Clock jumps back after setting it.** A stock panel on the bus keeps its own time and sends it every second, so
 set it on that one.
 
-**Update stopped halfway, screen dark, all lights on.** The panel is sitting in the bootloader, which won't start
-anything it hasn't fully checked. Just flash again. With `fxupload.py` add `--no-enter`, and `--status` shows
-what the bootloader is up to.
+**Update stopped halfway, screen dark.** See
+[When it doesn't work](docs/flashing.md#when-it-doesnt-work).
 
-**Settings gone after an update.** Normal, see [Installing](#installing). Set the address again and restart the
-unit.
+**Settings gone after an update.** See [Before you start](docs/flashing.md#before-you-start), and do the
+[first setup](#first-setup) again.
 
 **ESP stuff doesn't show up.** Look at System > Bus > ESP link.
 - *waiting*: the ESP isn't answering. Is it online, with `packages/panel.yaml`? It only talks to the panel at
@@ -150,20 +138,19 @@ from System > About.
 
 ## Going back to stock
 
-Needs SWD and a dump of a stock CI600's flash: `python3 tools/flash.py <the dump>`. It writes everything after the
-bootloader, which also clears this firmware's settings. Over the bus you'd need a stock update file, and that's not
-in here.
+Needs SWD and a dump of a stock CI600's flash, which is [hard to get](docs/hardware.md#read-protection):
+`python3 tools/flash.py <the dump>`. It writes everything after the bootloader, and the bootloader too on a chip
+that has none, which also clears this firmware's settings. Over the bus you'd need a stock update file, and that's
+not in here.
 
 ## Disclaimer
 
-- It's a hobby project. Flexit didn't make it, doesn't support it and has nothing to do with it. Flexit and CI600
-  are their names, used here to say what this runs on.
-- Flashing it is your call. It can void your warranty, and don't expect Flexit's support to help with a panel
-  running this. Going back to stock needs SWD and a stock dump.
+- Flexit doesn't support it. Flexit and CI600 are their names, used here to say what this runs on.
+- It can void your warranty, and don't expect Flexit's support to help with a panel running this. Going back to
+  stock isn't easy, see [above](#going-back-to-stock).
 - No warranty, none at all. If your panel, your unit or anything else gets hurt by it, that's on you.
 - The unit's own controller still runs the ventilation. The panel just shows things and changes settings, same as
   the stock one, so a setting changed here does reach the unit.
-- Flexit's firmware and the bootloader's key aren't in this repo. They're not ours to share.
 
 ## Screens
 
@@ -242,56 +229,23 @@ All of these come from the simulator. CI redraws them on every push to main and 
 | `tools/` | Flashing, update files, fonts and icons |
 | `lib/lvgl` | LVGL 8.3.11 submodule, patched with `lib/lvgl-ci600.patch` in the build dir |
 | `lib/tjpgd` | TJpgDec for JPEG pictures |
-| `docs/` | The [hardware](docs/hardware.md) and [flashing](docs/flashing.md) |
-
-### Build and test
+| `docs/` | [Flashing](docs/flashing.md), the [hardware](docs/hardware.md) and [development](docs/development.md) |
 
     git clone --recursive https://github.com/MSkjel/flexit-ci600-firmware
     make          # hw/build/ci600.bin, needs arm-none-eabi-gcc
     make check    # all tests, SAN=1 adds ASan and UBSan
     make format   # clang-format and ruff
 
-`make check` needs PyYAML, `pillow` for the pictures, and `gcc-multilib` and `g++-multilib` since the simulator is
-32-bit. It also needs the ESP repo next to this one as `esphome-flexit-modbus-server` (or `ESP_REPO=`), since it
-runs the ESP's panel packages against this repo's link code. Every screen the tests draw is hashed into
-`sim/golden.txt`: `make -C sim changed` shows what changed, `make -C sim golden` accepts it.
-`make -C sim check gallery` draws the README pictures into `sim/build/out/gallery`.
+Both look for the ESP repo next to this one as `esphome-flexit-modbus-server` (or `ESP_REPO=`). `make` takes the ESP
+integration's authors for the credits from its history, and leaves them out without it. `make check` runs the ESP's
+panel packages against this repo's link code, so it needs it. It also needs PyYAML, `pillow` for the pictures, and
+`gcc-multilib` and `g++-multilib` since the simulator is 32-bit.
 
-### Update files and SWD
+Every screen the tests draw is hashed into `sim/golden.txt`: `make -C sim changed` shows what changed,
+`make -C sim golden` accepts it. `make -C sim check gallery` draws the README pictures into `sim/build/out/gallery`.
 
-- **`.fxup`:** `tools/mkupdate.py hw/build/ci600.bin ci600.fxup`. It needs the bootloader's key, which isn't in
-  this repo. Give it a stock flash dump with `--stock`, or set `CI600_FXUP_KEY` (64 hex digits). CI has it as a
-  secret, and pushing a tag like `v1.2.3` makes a release with `ci600.fxup` and `ci600.bin`. The newest `vX.Y.Z`
-  tag is the version the panel reports, 0.0.0 without one. A build from a later commit gets the next patch level,
-  so the ESP can tell it from the release.
-- **SWD:** `make -C hw flash STOCK=<a stock flash dump>` with an ST-LINK and `pip install pyocd`. Leave the
-  ST-LINK's 3.3 V off when the unit powers the panel. The bootloader comes from the dump. SWD keeps the panel's
-  settings.
-
-The firmware starts at 0x08002100, right after the bootloader.
-
-### The ESP link
-
-About 9 times a second the CX60 sends a status broadcast and then leaves the bus quiet for a moment. The ESP
-sends a frame in that gap and the panel answers. Anything left over goes in the gaps after the CX60's polls.
-Messages are numbered and resent until the other side has them. `proto/pbus.h` has the bus timing, `pbulk.h` the
-frames, `plink_keys.h` and `plink_values.h` the messages. The ESP repo keeps a copy of `proto/`: update it with
-`make -C sim esp_sync` (`esp_test` fails if they differ).
-
-### Adding things
-
-- **Something from Home Assistant:** nothing to do here, the ESP sends it as an item.
-- **A value or setting:** a line in `proto/plink_values.h` if the ESP should see it, otherwise in `app/values.h`.
-  Then a menu row in `ui/ui_menu.c` and the default in `panel_defaults()` (`app/panel.c`). The key is also its id
-  in flash.
-- **Optional equipment:** a line in `app/equipment.h`. Anything with `.need = FBIT(FEAT_x)` hides without it.
-- **A text:** name and English text in `ui/lang.h`, the translation in each `ui/lang_*.c`.
-- **A language:** copy `ui/lang_no.c`, add it to `LANGS` in `ui/lang.c` and bump `N_LANGS`
-  (`proto/plink_values.h`). `make check` catches missing texts, mismatched placeholders and characters the fonts
-  don't have (`TEXT_RANGE` in `tools/mkfonts.py`).
-- **An icon:** add it to `ICONS` in `tools/mkfonts.py` and run it. Its place in the list is its id on the link.
-- **A message:** a new key in `proto/plink_keys.h`. Unknown keys are ignored. Changing what a key means needs a new
-  `PLINK_VERSION`.
+Making update files, the profiler, the stack check, how the ESP link and the screensaver's overlays work, and where
+a new setting, text, language or icon goes: [docs/development.md](docs/development.md).
 
 ## License
 

@@ -1,6 +1,5 @@
 // Screen stack, status bar, key hints and themes.
-#include "ui.h"
-#include <stdio.h>
+#include "ui_int.h"
 #include <string.h>
 
 theme_t T;
@@ -71,10 +70,12 @@ static void apply_theme(void) {
 #define X(name) T.name = lv_color_hex(h->name);
   THEME_COLOURS(X)
 #undef X
+  st_theme();
 }
 
 // ---------------------------------------------------------------- stack
-#define STACK_MAX 10
+#define STACK_MAX 12  // the deepest menu path and its help, plus an alarm pop-up, a note and the screensaver
+#define TOAST_MS 1800
 static frame_t stack[STACK_MAX];
 static int depth;
 static int building = -1;  // frame being built or updated, -1 if none
@@ -83,7 +84,7 @@ static bool ready;            // ui_init has run
 static bool rebuild_due;      // the layout changed, rebuild_check() rebuilds before the next draw
 static bool refresh_due;      // a value changed, rebuild_check() refreshes before the next draw
 static str_t shown_hints[4];  // hints currently drawn
-static lv_obj_t *toast;       // shown over the title for a while, NULL if none
+static lv_obj_t *toast;       // shown over the title for TOAST_MS, NULL if none
 static uint32_t toast_end;    // lv_tick_get() time the toast goes
 static void draw_hints(const str_t *h);
 
@@ -131,34 +132,42 @@ static void build(int i) {
   f->help = S_NONE;
   building = i;
   if (f->s->flags & SF_OVERLAY) {
-    f->root = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(f->root);
-    lv_obj_set_pos(f->root, 0, BODY_Y);
-    lv_obj_set_size(f->root, SCR_W, BODY_H);
-    lv_obj_set_style_bg_color(f->root, lv_color_black(), 0);
+    f->root = mk_box(lv_layer_top(), 0, BODY_Y, SCR_W, BODY_H, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(f->root, LV_OPA_70, 0);
-    lv_obj_clear_flag(f->root, LV_OBJ_FLAG_SCROLLABLE);
     f->s->build(f->root, f->arg);
   } else {
     f->root = NULL;
     lv_obj_clean(body);
+    memset(ui_screen_mem, 0, sizeof ui_screen_mem);
     bool full = f->s->flags & SF_NOBARS;
     lv_obj_set_pos(body, 0, full ? 0 : BODY_Y);
     lv_obj_set_size(body, SCR_W, full ? SCR_H : BODY_H);
-    lv_obj_set_style_bg_color(lv_scr_act(), T.bg, 0);
+    st_bg(lv_scr_act(), T.bg, 0);  // the screensaver may have made it black
     lv_obj_add_flag(dots, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clean(dots);  // the home screen's, which makes them again
     f->s->build(body, f->arg);
   }
   f->built = true;
   building = -1;
 }
 
+static void drop_root(frame_t *f) {  // deletes an overlay's widgets
+  if (f->root) {
+    lv_obj_del(f->root);
+    f->root = NULL;
+  }
+}
+
 static void drop_overlays(void) {
   for (int i = 0; i < depth; i++)
-    if (stack[i].root) {
-      lv_obj_del(stack[i].root);
-      stack[i].root = NULL;
-    }
+    drop_root(&stack[i]);
+}
+
+// After the stack changed. ui_refresh() would put up the bars too, but putting them up before it fills in the
+// values leaves LVGL's heap in fewer pieces.
+static void stack_changed(void) {
+  apply_bars();
+  ui_refresh();
 }
 
 // Rebuilds the top full screen and the overlays above it
@@ -166,8 +175,7 @@ static void rebuild_visible(void) {
   drop_overlays();
   for (int i = base_of(depth - 1); i < depth; i++)
     build(i);
-  apply_bars();
-  ui_refresh();
+  stack_changed();
 }
 
 void ui_push(const screen_t *s, intptr_t arg) {
@@ -176,8 +184,7 @@ void ui_push(const screen_t *s, intptr_t arg) {
   stack[depth++] = (frame_t) {.s = s, .arg = arg};
   if (s->flags & SF_OVERLAY) {
     build(depth - 1);
-    apply_bars();
-    ui_refresh();
+    stack_changed();
   } else {
     rebuild_visible();
   }
@@ -188,25 +195,20 @@ void ui_pop(void) {
     return;
   frame_t *f = &stack[--depth];
   if (f->root) {
-    lv_obj_del(f->root);
-    f->root = NULL;
-    apply_bars();
-    ui_refresh();
+    drop_root(f);
+    stack_changed();
   } else {
     rebuild_visible();
   }
 }
 
 void ui_replace(const screen_t *s, intptr_t arg) {
-  if (stack[depth - 1].root) {
-    lv_obj_del(stack[depth - 1].root);
-    stack[depth - 1].root = NULL;
-  }
+  drop_root(&stack[depth - 1]);
   stack[depth - 1] = (frame_t) {.s = s, .arg = arg};
   rebuild_visible();
 }
 
-static frame_t *find(const screen_t *s) {  // the frame of s, NULL if it isn't open
+static frame_t *frame_of(const screen_t *s) {  // NULL if s isn't open
   for (int i = 0; i < depth; i++)
     if (stack[i].s == s)
       return &stack[i];
@@ -214,21 +216,20 @@ static frame_t *find(const screen_t *s) {  // the frame of s, NULL if it isn't o
 }
 
 // Takes overlay s and any help over it off the stack wherever they are, the rest stay built
-static void remove_overlay(const screen_t *s) {
+void ui_remove_overlay(const screen_t *s) {
   int n = 0;
   bool gone = false;
   for (int i = 0; i < depth; i++) {
     gone = stack[i].s == s || (gone && stack[i].s == &SCR_HELP);
     if (!gone)
       stack[n++] = stack[i];
-    else if (stack[i].root)
-      lv_obj_del(stack[i].root);
+    else
+      drop_root(&stack[i]);
   }
   if (n == depth)
     return;
   depth = n;
-  apply_bars();
-  ui_refresh();
+  stack_changed();
 }
 
 void ui_go_home(void) {
@@ -239,12 +240,7 @@ void ui_go_home(void) {
 
 void ui_rebuild(void) {
   rebuild_due = false;
-  apply_theme();
-  lv_obj_set_style_bg_color(lv_scr_act(), T.bg, 0);
-  lv_obj_set_style_bg_color(bar, T.bg, 0);
-  lv_obj_set_style_text_color(clock_lbl, T.text, 0);
-  lv_obj_set_style_text_color(title_lbl, T.dim, 0);
-  lv_obj_set_style_bg_color(hintbar, T.bg, 0);
+  apply_theme();  // the bars keep their objects and follow through the shared styles, but for the hint bar's line
   lv_obj_set_style_border_color(hintbar, T.line, 0);
   memset(shown_hints, 0xFF, sizeof shown_hints);  // force a redraw
   rebuild_visible();
@@ -319,23 +315,56 @@ void ui_hints(str_t ud, str_t ok, str_t back, str_t help) {
 
 // Each hint is the key's arrows or its name on a small plate, then what it does
 static void draw_hints(const str_t *h) {
-  static const char *const ARROWS[4] = {IC_UP IC_DOWN, NULL, IC_LEFT, NULL}, *const CAPS[4] = {NULL, "OK", NULL, "?"};
   memcpy(shown_hints, h, sizeof shown_hints);
-  lv_obj_clean(hintbar);
+  lv_obj_invalidate(hintbar);
+}
+
+// A line of text at x, y in the hint bar, and how wide it is
+static int hint_text(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *f, lv_color_t c, const char *txt) {
+  lv_point_t size;
+  lv_txt_get_size(&size, txt, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  lv_draw_label_dsc_t d;
+  lv_draw_label_dsc_init(&d);
+  d.font = f;
+  d.color = c;
+  d.flag = LV_TEXT_FLAG_FIT;
+  lv_area_t a = {(lv_coord_t) x, (lv_coord_t) y, (lv_coord_t) (x + size.x - 1), (lv_coord_t) (y + f->line_height - 1)};
+  lv_draw_label(ctx, &d, &a, txt, NULL);
+  return size.x;
+}
+
+// The bar draws its hints itself, each one its key and what the key does: the arrows as icons, OK and ? on a plate.
+// From the left with 4 px between the parts and 8 after a text, the row's height the tallest part's and each part
+// centred in it: where a flex row of labels would put them, without the eight objects.
+static void hints_draw(lv_event_t *e) {
+  static const char *const ARROWS[4] = {IC_UP IC_DOWN, NULL, IC_LEFT, NULL}, *const CAPS[4] = {NULL, "OK", NULL, "?"};
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  const str_t *h = shown_hints;
+  int line = font_f12.line_height, row = line;
+  for (int k = 0; k < 4; k++)
+    if (h[k] && ARROWS[k])
+      row = icons_16.line_height;
+  // inside the 1 px of border, which LVGL takes off every side though only the top one is drawn
+  int x = hintbar->coords.x1 + 1 + 8, top = hintbar->coords.y1 + 1 + (HINT_H - 2 - row) / 2, even = (row + 1) & ~1;
+  int text_y = top + (even - line) / 2;
   for (int k = 0; k < 4; k++) {
     if (!h[k])
       continue;
     if (ARROWS[k]) {
-      mk_icon(hintbar, &icons_16, T.text, ARROWS[k]);
+      x += hint_text(ctx, x, top + (even - icons_16.line_height) / 2, &icons_16, T.text, ARROWS[k]) + 4;
     } else {
-      lv_obj_t *cap = mk_label(hintbar, &font_f12, T.bg, CAPS[k]);
-      lv_obj_set_style_bg_color(cap, T.dim, 0);
-      lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
-      lv_obj_set_style_radius(cap, 3, 0);
-      lv_obj_set_style_pad_hor(cap, 4, 0);
+      lv_point_t size;
+      lv_txt_get_size(&size, CAPS[k], &font_f12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+      lv_draw_rect_dsc_t plate;
+      lv_draw_rect_dsc_init(&plate);
+      plate.bg_color = T.dim;
+      plate.radius = 3;
+      lv_area_t a = {(lv_coord_t) x, (lv_coord_t) text_y, (lv_coord_t) (x + size.x + 7),
+                     (lv_coord_t) (text_y + line - 1)};
+      lv_draw_rect(ctx, &plate, &a);
+      x += hint_text(ctx, x + 4, text_y, &font_f12, T.bg, CAPS[k]) + 8 + 4;
     }
-    lv_obj_t *t = mk_label(hintbar, &font_f12, T.dim, tr(h[k]));
-    lv_obj_set_style_pad_right(t, 8, 0);
+    x += hint_text(ctx, x, text_y, &font_f12, T.dim, tr(h[k])) + 8 + 4;
   }
 }
 
@@ -350,7 +379,7 @@ void ui_view_dots(int n, int cur) {
 
 // Appends a coloured icon to the status line if it fits, returns the new length
 static size_t add_status(char *buf, size_t size, size_t n, lv_color_t c, const char *ic) {
-  int w = snprintf(buf + n, size - n, "#%06x %s#", (unsigned) (lv_color_to32(c) & 0xFFFFFF), ic);
+  int w = lv_snprintf(buf + n, size - n, "#%06x %s#", (unsigned) ui_hex(c), ic);
   if (w < 0 || (size_t) w >= size - n) {
     buf[n] = 0;
     return n;
@@ -360,11 +389,7 @@ static size_t add_status(char *buf, size_t size, size_t n, lv_color_t c, const c
 
 static void update_status(void) {
   char buf[128];
-  if (M.clock_24h)
-    snprintf(buf, sizeof buf, "%02d:%02d", M.hh, M.mi);
-  else
-    snprintf(buf, sizeof buf, "%d:%02d %s", (M.hh + 11) % 12 + 1, M.mi, M.hh < 12 ? _(S_AM) : _(S_PM));
-  lv_label_set_text(clock_lbl, buf);
+  lv_label_set_text(clock_lbl, fmt_hm(buf, sizeof buf, M.hh * 60 + M.mi));
 
   // status icons. The label is right-aligned so the row grows to the left.
   size_t n = 0;
@@ -389,25 +414,24 @@ static void update_status(void) {
 }
 
 // One at a time, a new one replaces the one shown, so fast key presses can't use up the heap
-void ui_toast(const char *icon, str_t msg) {
+void ui_toast_text(const char *icon, const char *text) {
   if (toast)
     lv_obj_del(toast);
-  lv_obj_t *t = toast = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(t);
-  lv_obj_set_style_bg_color(t, T.text, 0);
-  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(t, 14, 0);
-  lv_obj_set_style_pad_hor(t, 12, 0);
-  lv_obj_set_style_pad_ver(t, 5, 0);
-  lv_obj_set_style_pad_column(t, 6, 0);
-  lv_obj_set_size(t, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(t, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_t *t = toast = mk_pill(lv_layer_top(), LV_SIZE_CONTENT, T.text, 12, 5, 6);
   if (icon)
     mk_icon(t, &icons_16, T.bg, icon);
-  mk_label(t, &font_f14, T.bg, tr(msg));
+  mk_label(t, &font_f14, T.bg, text);
   lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 0);  // covers the title briefly rather than the content
-  toast_end = lv_tick_get() + 1800;
+  toast_end = lv_tick_get() + TOAST_MS;
+}
+
+void ui_toast(const char *icon, str_t msg) { ui_toast_text(icon, tr(msg)); }
+
+void ui_key_lock_notice(bool toggled) {
+  if (toggled)
+    ui_toast(M.key_lock ? IC_LOCK : IC_UNLOCK, M.key_lock ? S_KEYS_LOCKED : S_KEYS_UNLOCKED);
+  else
+    ui_toast(IC_LOCK, S_KEYS_LOCKED_HOW);
 }
 
 // ---------------------------------------------------------------- input and ticks
@@ -416,17 +440,25 @@ void ui_wake(void) {
     ui_pop();
 }
 
-void ui_idle(void) {
-  bool unread = false;  // a message or alarm pop-up nobody has seen yet, going home would drop it
+// An open message, alarm pop-up or trial: going home would drop it
+static bool unread(void) {
   for (int i = 0; i < depth; i++)
-    unread |= stack[i].s == &SCR_NOTE || stack[i].s == &SCR_ALARM_POPUP;
-  if (M.go_home && !unread)  // Display > Home screen > Back to start view
+    if (stack[i].s == &SCR_NOTE || stack[i].s == &SCR_ALARM_POPUP || stack[i].s == &SCR_TRIAL)
+      return true;
+  return false;
+}
+
+bool ui_note_open(void) { return frame_of(&SCR_NOTE) != NULL; }
+
+void ui_idle(void) {
+  if (M.go_home && !unread())  // Display > Home screen > Back to start view
     ui_show_view(M.home_view);
   if (M.screensaver)
     ui_push(&SCR_SAVER, 0);
 }
 
 void ui_key(int key) {
+  lv_timer_ready(_lv_disp_get_refr_timer(NULL));  // what the key changes is drawn this tick, not up to 15 ms later
   frame_t *top = &stack[depth - 1];
   if (key == KEY_HOME) {
     ui_go_home();
@@ -466,20 +498,24 @@ void ui_second(void) {
     ui_rebuild();  // night mode started or ended and has its own theme
   int code = alarm_new_pops();
   if (code) {
-    frame_t *f = find(&SCR_ALARM_POPUP);
+    frame_t *f = frame_of(&SCR_ALARM_POPUP);
     const alarm_t *shown = f ? alarm_find(f->arg) : NULL;
     if (shown && shown < alarm_find(code))
-      code = shown->code;              // the one shown is more serious and stays
-    remove_overlay(&SCR_ALARM_POPUP);  // one pop-up, on top, even if it was under the screensaver
+      code = shown->code;                 // the one shown is more serious and stays
+    ui_remove_overlay(&SCR_ALARM_POPUP);  // one pop-up, on top, even if it was under the screensaver
     input_activity();
     ui_push(&SCR_ALARM_POPUP, code);
   }
+  static bool note_open;
   if (M.note_new) {
     M.note_new = false;
-    remove_overlay(&SCR_NOTE);  // the new message replaces the one shown
-    input_activity();
-    ui_push(&SCR_NOTE, 0);
+    ui_remove_overlay(&SCR_NOTE);  // the new message replaces the one shown
+    input_stay(M.note_stay);
+    ui_push(&SCR_NOTE, M.hh * 60 + M.mi);
   }
+  if (note_open && !ui_note_open())
+    link_action(A_MESSAGE_CLOSED);  // with OK, BACK or HOME
+  note_open = ui_note_open();
   ui_refresh();
 }
 
@@ -498,28 +534,36 @@ void ui_layout_changed(void) {
     rebuild_due = true;
 }
 
+// The screensaver shows none of them, and what's under it is built again when it closes
+void ui_items_changed(void) {
+  if (ready && stack[base_of(depth - 1)].s != &SCR_SAVER)
+    rebuild_due = true;
+}
+
 // Rebuilds the alarm list and pop-up in rebuild_check() if they're open, also under a help or a message.
 // A pop-up whose alarm is gone switches to the next alarm that pops up, or closes
 void ui_alarms_changed(void) {
-  frame_t *f = find(&SCR_ALARM_POPUP);
+  frame_t *f = frame_of(&SCR_ALARM_POPUP);
   if (f && !alarm_find(f->arg)) {
     f->arg = 0;
     for (int i = 0; i < M.n_alarms && !f->arg; i++)
       if (alarm_pops(M.alarms[i].code))
         f->arg = M.alarms[i].code;
     if (!f->arg)
-      remove_overlay(&SCR_ALARM_POPUP);
+      ui_remove_overlay(&SCR_ALARM_POPUP);
   }
   for (int i = 0; i < depth; i++)
     if (stack[i].s == &SCR_ALARMS || stack[i].s == &SCR_ALARM_POPUP)
       rebuild_due = true;
 }
 
+// With something unread open the view only changes under it
 void ui_show_view(int view) {
-  drop_overlays();
-  depth = 1;
   stack[0] = (frame_t) {.s = &SCR_HOME, .arg = view};
-  rebuild_visible();
+  if (unread())
+    rebuild_due = true;
+  else
+    ui_go_home();
 }
 
 // IC_* glyph for each ESP link icon id
@@ -529,67 +573,42 @@ static const char *const ICON_GLYPHS[] = {
 #undef X
 };
 
-const char *icon_glyph(uint8_t id) {
-  return id < sizeof ICON_GLYPHS / sizeof *ICON_GLYPHS ? ICON_GLYPHS[id] : IC_CIRCLE;
-}
+const char *icon_glyph(uint8_t id) { return id < LEN(ICON_GLYPHS) ? ICON_GLYPHS[id] : IC_CIRCLE; }
 
 void ui_init(void) {
-  anim_init();
+  overlay_init();
+  st_init();
   apply_theme();
   lv_obj_t *scr = lv_scr_act();
-  lv_obj_remove_style_all(scr);
-  lv_obj_set_style_bg_color(scr, T.bg, 0);
-  lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-  lv_obj_set_style_text_font(scr, &font_f14, 0);
-  lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+  st_bg(scr, T.bg, 0);
+  lv_obj_add_style(scr, &ST_OPAQUE, 0);
 
-  body = lv_obj_create(scr);
-  lv_obj_remove_style_all(body);
-  lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
-
-  bar = lv_obj_create(scr);
-  lv_obj_remove_style_all(bar);
-  lv_obj_set_size(bar, SCR_W, BAR_H);
-  lv_obj_set_style_bg_color(bar, T.bg, 0);
-  lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-  lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+  body = mk_group(scr, SCR_W, BODY_H);
+  bar = mk_box(scr, 0, 0, SCR_W, BAR_H, T.bg, 0);
+  // The clock at the left, the title in the middle and the status icons at the right, each at mid height. Placed
+  // by their text's alignment in a label of a set width: lv_obj_align() keeps a style of its own for each.
   clock_lbl = mk_label(bar, &font_f16, T.text, "");
-  lv_obj_align(clock_lbl, LV_ALIGN_LEFT_MID, 10, 0);
-  title_lbl = mk_label(bar, &font_f14, T.dim, "");
-  lv_obj_align(title_lbl, LV_ALIGN_CENTER, 0, 0);
-  status_lbl = mk_icon(bar, &icons_16, T.dim, "");
+  lv_obj_set_pos(clock_lbl, 10, BAR_H / 2 - font_f16.line_height / 2);
+  title_lbl = mk_text(bar, &font_f14, T.dim, "", SCR_W - 1, LV_TEXT_ALIGN_CENTER);  // odd, so it centres as an object
+  lv_obj_set_pos(title_lbl, 1, BAR_H / 2 - font_f14.line_height / 2);
+  status_lbl = mk_text(bar, &icons_16, T.dim, "", SCR_W - 6, LV_TEXT_ALIGN_RIGHT);
   lv_label_set_recolor(status_lbl, true);
   lv_obj_set_style_text_letter_space(status_lbl, 6, 0);
-  lv_obj_align(status_lbl, LV_ALIGN_RIGHT_MID, -6, 0);
-  dots = lv_obj_create(bar);
-  lv_obj_remove_style_all(dots);
-  lv_obj_set_size(dots, LV_SIZE_CONTENT, 8);
+  lv_obj_set_pos(status_lbl, 0, BAR_H / 2 - icons_16.line_height / 2);
+  dots = mk_group(bar, LV_SIZE_CONTENT, 8);
   lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(dots, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(dots, 4, 0);
   lv_obj_align(dots, LV_ALIGN_CENTER, 0, 0);
 
-  hintbar = lv_obj_create(scr);
-  lv_obj_remove_style_all(hintbar);
-  lv_obj_set_pos(hintbar, 0, SCR_H - HINT_H);
-  lv_obj_set_size(hintbar, SCR_W, HINT_H);
-  lv_obj_set_style_bg_color(hintbar, T.bg, 0);
-  lv_obj_set_style_bg_opa(hintbar, LV_OPA_COVER, 0);
+  hintbar = mk_box(scr, 0, SCR_H - HINT_H, SCR_W, HINT_H, T.bg, 0);
   lv_obj_set_style_border_side(hintbar, LV_BORDER_SIDE_TOP, 0);
-  lv_obj_set_style_border_width(hintbar, 1, 0);
+  lv_obj_add_style(hintbar, &ST_BORDER1, 0);
   lv_obj_set_style_border_color(hintbar, T.line, 0);
-  lv_obj_set_style_pad_left(hintbar, 8, 0);
-  lv_obj_set_style_pad_column(hintbar, 4, 0);
-  lv_obj_set_flex_flow(hintbar, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(hintbar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_clear_flag(hintbar, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(hintbar, hints_draw, LV_EVENT_DRAW_MAIN_END, NULL);
 
   lv_timer_create(close_check, 100, NULL);
   lv_timer_create(rebuild_check, 0, NULL);
-  depth = 1;
   ready = true;
-  stack[0] = (frame_t) {.s = &SCR_HOME, .arg = M.home_view};
-  rebuild_visible();
+  ui_show_view(M.home_view);
 }
-
-bool ui_has(uint32_t need) { return (M.features & need) == need; }

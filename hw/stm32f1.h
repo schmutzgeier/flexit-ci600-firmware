@@ -52,6 +52,7 @@ typedef struct {
 #define SPI1 ((spi_t *) 0x40013000)
 #define TIM1 ((tim_t *) 0x40012C00)
 #define TIM2 ((tim_t *) 0x40000000)
+#define TIM3 ((tim_t *) 0x40000400)
 #define ADC1 ((adc_t *) 0x40012400)
 #define RTC ((rtc_t *) 0x40002800)
 #define IWDG ((iwdg_t *) 0x40003000)
@@ -65,6 +66,7 @@ typedef struct {
 #define IRQ_USART1 37
 #define IRQ_DMA1_CH3 13
 #define IRQ_TIM2 28
+#define IRQ_TIM3 29
 #define SCB_SHPR3 REG(0xE000ED20)  // SysTick priority in bits 31:24
 #define DHCSR REG(0xE000EDF0)      // bit 0 is set while a debugger is attached
 #define DBGMCU_CR REG(0xE0042004)  // bit 0 DBG_SLEEP keeps the clocks on while the core sleeps
@@ -81,10 +83,17 @@ typedef struct {
 #define RCC_CFGR_SW_PLL (2u << 0)
 #define RCC_CFGR_SWS (3u << 2)
 #define RCC_CFGR_SWS_PLL (2u << 2)
+#define RCC_CFGR_PPRE1 (7u << 8)
 #define RCC_CFGR_PPRE1_DIV2 (4u << 8)
+#define RCC_CFGR_PPRE1_DIV4 (5u << 8)
 #define RCC_CFGR_ADCPRE_DIV6 (2u << 14)
+#define RCC_CFGR_ADCPRE_DIV8 (3u << 14)
 #define RCC_CFGR_PLLSRC_HSE (1u << 16)
 #define RCC_CFGR_PLLMUL9 (7u << 18)
+#define RCC_CFGR_PLLMUL10 (8u << 18)
+#define RCC_CFGR_PLLMUL11 (9u << 18)
+#define RCC_CFGR_PLLMUL12 (10u << 18)
+#define RCC_CFGR_PLLMUL16 (14u << 18)
 #define RCC_AHBENR_DMA1EN (1u << 0)
 #define RCC_APB2ENR_AFIOEN (1u << 0)
 #define RCC_APB2ENR_IOPAEN (1u << 2)
@@ -95,6 +104,7 @@ typedef struct {
 #define RCC_APB2ENR_SPI1EN (1u << 12)
 #define RCC_APB2ENR_USART1EN (1u << 14)
 #define RCC_APB1ENR_TIM2EN (1u << 0)
+#define RCC_APB1ENR_TIM3EN (1u << 1)
 #define RCC_APB1ENR_BKPEN (1u << 27)
 #define RCC_APB1ENR_PWREN (1u << 28)
 #define RCC_BDCR_LSEON (1u << 0)
@@ -143,9 +153,7 @@ typedef struct {
 #define SPI_CR1_CPOL (1u << 1)
 #define SPI_CR1_MSTR (1u << 2)
 #define SPI_CR1_BR (7u << 3)
-#define SPI_CR1_BR_DIV4 (1u << 3)
-#define SPI_CR1_BR_DIV8 (2u << 3)
-#define SPI_CR1_BR_DIV16 (3u << 3)
+#define SPI_CR1_BR_DIV(n) ((uint32_t) (__builtin_ctz(n) - 1) << 3)  // the core clock / n, a power of two from 2 to 256
 #define SPI_CR1_SPE (1u << 6)
 #define SPI_CR1_SSI (1u << 8)
 #define SPI_CR1_SSM (1u << 9)

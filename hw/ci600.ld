@@ -8,7 +8,10 @@ MEMORY
 }
 
 _estack = ORIGIN(RAM) + LENGTH(RAM);
-_min_stack = 0x1000;
+/* How deep the stack goes at the most, by the compiler's own count (-fcallgraph-info=su, make stack): an animation's
+   script that steps on and inflates its place's next frame, 1.8 KB with the timer above it, under the bus interrupt
+   and the two it nests with, 0.5 KB */
+_min_stack = 0xA00;
 
 SECTIONS
 {
@@ -37,7 +40,7 @@ SECTIONS
         _ebss = .;
     } > RAM
 
-    /* not zeroed at start-up, survives a reset. The fault record and start counter live here */
+    /* not zeroed at start-up, survives a reset. The fault record and the restart and start counters live here */
     .noinit (NOLOAD) : {
         *(.noinit*)
         . = ALIGN(4);

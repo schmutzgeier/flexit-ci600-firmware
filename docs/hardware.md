@@ -8,8 +8,8 @@ picture.
 
 | What | Part |
 |---|---|
-| MCU | STM32F103RET6 (LQFP64), 72 MHz, 512 KiB flash, 64 KiB RAM |
-| Screen | 320x240 TFT with an ILI932x controller, on SPI |
+| MCU | STM32F103RET6 (LQFP64), 512 KiB flash, 64 KiB RAM. Rated for 72 MHz, Advanced > Processor speed runs it at up to 128 |
+| Screen | 320x240 TFT with an ILI932x controller, on SPI. Only the 16x8 tiles that changed are sent (`app/sent.c`) |
 | Keys | Five: up, down, OK, back and ? |
 | Lights | Alarm, filter and OK |
 | Backlight | PWM, so it can dim |
@@ -52,13 +52,17 @@ Flexit's bootloader is the reason this can be flashed over the bus. At power-on 
 - the firmware asked for it. That's how both the stock firmware and this one get there when you flash
 - PB4 is held low
 
-While it's running the screen is dark and all three lights are on. It always answers at address 1, whatever
-address the panel had, and only knows one Modbus function, 0x64. Update files are encrypted and signed with
-Flexit's key, so it only takes files made with that key. The key isn't in this repo.
+While it's running the screen is dark. All three lights come on as it starts, and while it writes an update the
+red one stays on and the yellow one blinks. It always answers at address 1, whatever address the panel had, and
+only knows one Modbus function, 0x64. Update files are encrypted and signed with Flexit's key, so it only takes
+files made with that key.
 
-When an update starts it erases everything after itself, settings included. The firmware isn't marked valid
-until the whole file has been checked, so a broken or half-done update just leaves the panel in the bootloader,
-waiting for another try.
+System > Diagnostics shows a checksum of it under Chip, after the processor's ID. A 7.x panel shows
+`411FC231, boot 90AEC4A2`. Another checksum is another bootloader, and another ID another chip.
+
+When an update starts it erases everything after itself. The firmware isn't marked valid until the whole file
+has been checked, so a broken or half-done update just leaves the panel in the bootloader, waiting for another
+try.
 
 It also answers really fast, without the pause Modbus wants between frames. An ESP that switches its RS-485
 direction pin in software is often still sending when the reply comes, and misses it.
@@ -67,7 +71,7 @@ direction pin in software is often still sending when the reply comes, and misse
 
 The STM32 is read protected from the factory. SWD can't read the flash, and turning the protection off erases
 the whole chip, the bootloader too. Getting a dump of a stock panel takes hardware mods and glitching the chip.
-That's why the bus is the normal way in, and why going back to stock is hard.
+That's why the bus is the normal way in.
 
 ## Forcing the bootloader
 
@@ -77,6 +81,9 @@ panel up, hold it for a second and let go. Dark screen and three lights means it
 
 ## SWD
 
-With an ST-LINK and pyocd, see [Update files and SWD](../README.md#update-files-and-swd). You need a stock dump
-for the bootloader, since the chip is erased once the protection is off. Leave the ST-LINK's 3.3 V off when the
-unit powers the panel. SWD keeps the settings, an update over the bus doesn't.
+With an ST-LINK and `pip install pyocd`:
+
+    make -C hw flash STOCK=<a stock flash dump>
+
+SWD needs the protection off, which erases the chip, so flash.py puts the dump's bootloader back when the chip has
+none. Leave the ST-LINK's 3.3 V off when the unit powers the panel. SWD keeps the panel's settings.

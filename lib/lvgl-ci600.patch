@@ -1,8 +1,28 @@
 diff --git a/src/core/lv_obj.c b/src/core/lv_obj.c
-index f0f4d55..fc41151 100644
+index f0f4d55..8664098 100644
 --- a/src/core/lv_obj.c
 +++ b/src/core/lv_obj.c
-@@ -229,6 +229,7 @@ lv_obj_t * lv_obj_create(lv_obj_t * parent)
+@@ -110,7 +110,7 @@ void lv_init(void)
+ 
+     _lv_timer_core_init();
+ 
+-    _lv_fs_init();
++    /*CI600: no _lv_fs_init() or _lv_img_decoder_init(), nothing reads a file or decodes an image*/
+ 
+     _lv_anim_core_init();
+ 
+@@ -144,10 +144,6 @@ void lv_init(void)
+     /*Initialize the screen refresh system*/
+     _lv_refr_init();
+ 
+-    _lv_img_decoder_init();
+-#if LV_IMG_CACHE_DEF_SIZE
+-    lv_img_cache_set_size(LV_IMG_CACHE_DEF_SIZE);
+-#endif
+     /*Test if the IDE has UTF-8 encoding*/
+     const char * txt = "Á";
+ 
+@@ -229,6 +225,7 @@ lv_obj_t * lv_obj_create(lv_obj_t * parent)
  void lv_obj_add_flag(lv_obj_t * obj, lv_obj_flag_t f)
  {
      LV_ASSERT_OBJ(obj, MY_CLASS);
@@ -10,7 +30,7 @@ index f0f4d55..fc41151 100644
  
      bool was_on_layout = lv_obj_is_layout_positioned(obj);
  
-@@ -266,6 +267,7 @@ void lv_obj_add_flag(lv_obj_t * obj, lv_obj_flag_t f)
+@@ -266,6 +263,7 @@ void lv_obj_add_flag(lv_obj_t * obj, lv_obj_flag_t f)
  void lv_obj_clear_flag(lv_obj_t * obj, lv_obj_flag_t f)
  {
      LV_ASSERT_OBJ(obj, MY_CLASS);
@@ -18,25 +38,398 @@ index f0f4d55..fc41151 100644
  
      bool was_on_layout = lv_obj_is_layout_positioned(obj);
      if(f & LV_OBJ_FLAG_SCROLLABLE) {
+@@ -360,14 +358,14 @@ void lv_obj_allocate_spec_attr(lv_obj_t * obj)
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+ 
+     if(obj->spec_attr == NULL) {
+-        static uint32_t x = 0;
+-        x++;
++        lv_coord_t ext = _lv_obj_get_ext_draw_size(obj);  /*CI600: a small one is in the flags, see lv_obj_draw.c*/
+         obj->spec_attr = lv_mem_alloc(sizeof(_lv_obj_spec_attr_t));
+         LV_ASSERT_MALLOC(obj->spec_attr);
+         if(obj->spec_attr == NULL) return;
+ 
+         lv_memset_00(obj->spec_attr, sizeof(_lv_obj_spec_attr_t));
+ 
++        obj->spec_attr->ext_draw_size = ext;
+         obj->spec_attr->scroll_dir = LV_DIR_ALL;
+         obj->spec_attr->scrollbar_mode = LV_SCROLLBAR_MODE_AUTO;
+     }
+@@ -438,7 +436,8 @@ static void lv_obj_constructor(const lv_obj_class_t * class_p, lv_obj_t * obj)
+     if(parent) obj->flags |= LV_OBJ_FLAG_PRESS_LOCK;
+     if(parent) obj->flags |= LV_OBJ_FLAG_SCROLL_CHAIN;
+     obj->flags |= LV_OBJ_FLAG_CLICK_FOCUSABLE;
+-    obj->flags |= LV_OBJ_FLAG_SCROLLABLE;
++    /*CI600: not LV_OBJ_FLAG_SCROLLABLE. Nothing on the panel scrolls, and with it every object is measured for
++     *scrollbars after each strip it's drawn in, a label by laying out its whole text twice*/
+     obj->flags |= LV_OBJ_FLAG_SCROLL_ELASTIC;
+     obj->flags |= LV_OBJ_FLAG_SCROLL_MOMENTUM;
+     obj->flags |= LV_OBJ_FLAG_SCROLL_WITH_ARROW;
+@@ -480,6 +479,23 @@ static void lv_obj_destructor(const lv_obj_class_t * class_p, lv_obj_t * obj)
+     }
+ }
+ 
++/*CI600: whether the main part draws nothing: no background, border, outline, shadow, image or corner clip. Kept
++ *in LV_OBJ_FLAG_USER_4, settled again by lv_obj_refresh_style() each time a style changes. Every strip of the
++ *screen draws every object in it, and most are labels and boxes with nothing of their own, which otherwise means a
++ *dozen style lookups each for a rectangle that draws nothing. A blank one also sends no LV_EVENT_DRAW_PART_*
++ *for the rectangle. USER_1 to USER_3 are lv_obj_pos.c's*/
++void _lv_obj_blank_refr(lv_obj_t * obj)
++{
++    bool blank = lv_obj_get_style_bg_opa(obj, LV_PART_MAIN) <= LV_OPA_MIN &&
++                 lv_obj_get_style_border_width(obj, LV_PART_MAIN) == 0 &&
++                 lv_obj_get_style_outline_width(obj, LV_PART_MAIN) == 0 &&
++                 lv_obj_get_style_shadow_width(obj, LV_PART_MAIN) == 0 &&
++                 lv_obj_get_style_bg_img_src(obj, LV_PART_MAIN) == NULL &&
++                 !lv_obj_get_style_clip_corner(obj, LV_PART_MAIN);
++    if(blank) obj->flags |= LV_OBJ_FLAG_USER_4;
++    else obj->flags &= ~LV_OBJ_FLAG_USER_4;
++}
++
+ static void lv_obj_draw(lv_event_t * e)
+ {
+     lv_event_code_t code = lv_event_get_code(e);
+@@ -487,6 +503,10 @@ static void lv_obj_draw(lv_event_t * e)
+     if(code == LV_EVENT_COVER_CHECK) {
+         lv_cover_check_info_t * info = lv_event_get_param(e);
+         if(info->res == LV_COVER_RES_MASKED) return;
++        if(obj->flags & LV_OBJ_FLAG_USER_4) {   /*CI600: a blank one has no clip corner or background*/
++            info->res = LV_COVER_RES_NOT_COVER;
++            return;
++        }
+         if(lv_obj_get_style_clip_corner(obj, LV_PART_MAIN)) {
+             info->res = LV_COVER_RES_MASKED;
+             return;
+@@ -521,7 +541,7 @@ static void lv_obj_draw(lv_event_t * e)
+         info->res = LV_COVER_RES_COVER;
+ 
+     }
+-    else if(code == LV_EVENT_DRAW_MAIN) {
++    else if(code == LV_EVENT_DRAW_MAIN && !(obj->flags & LV_OBJ_FLAG_USER_4)) {  /*CI600: a blank one draws nothing*/
+         lv_draw_ctx_t * draw_ctx = lv_event_get_draw_ctx(e);
+         lv_draw_rect_dsc_t draw_dsc;
+         lv_draw_rect_dsc_init(&draw_dsc);
+diff --git a/src/core/lv_obj_draw.c b/src/core/lv_obj_draw.c
+index d906126..da952ac 100644
+--- a/src/core/lv_obj_draw.c
++++ b/src/core/lv_obj_draw.c
+@@ -356,6 +356,16 @@ bool lv_obj_draw_part_check_type(lv_obj_draw_part_dsc_t * dsc, const lv_obj_clas
+     else return false;
+ }
+ 
++/*CI600: an extra draw size up to 15 is kept in the four flag bits LVGL has no flag for, 20 to 22 and 31. A label
++ *asks for a quarter of its line height, and would otherwise get the 28 bytes of a spec_attr just to hold that.
++ *lv_obj_allocate_spec_attr() takes it over when the object gets one for something else*/
++#define EXT_SMALL_MAX 15
++#define EXT_SMALL_BITS (7UL << 20 | 1UL << 31)
++static inline lv_coord_t ext_small(const lv_obj_t * obj)
++{
++    return (lv_coord_t)((obj->flags >> 20 & 7) | (obj->flags >> 31) << 3);
++}
++
+ void lv_obj_refresh_ext_draw_size(lv_obj_t * obj)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+@@ -370,9 +380,10 @@ void lv_obj_refresh_ext_draw_size(lv_obj_t * obj)
+     if(obj->spec_attr) {
+         obj->spec_attr->ext_draw_size = s_new;
+     }
+-    /*Allocate spec. attrs. only if the result is not zero.
+-     *Zero is the default value if the spec. attr. are not defined.*/
+-    else if(s_new != 0) {
++    else if(s_new >= 0 && s_new <= EXT_SMALL_MAX) {
++        obj->flags = (obj->flags & ~EXT_SMALL_BITS) | (uint32_t)(s_new & 7) << 20 | (uint32_t)(s_new >> 3) << 31;
++    }
++    else {
+         lv_obj_allocate_spec_attr(obj);
+         obj->spec_attr->ext_draw_size = s_new;
+     }
+@@ -383,7 +394,7 @@ void lv_obj_refresh_ext_draw_size(lv_obj_t * obj)
+ lv_coord_t _lv_obj_get_ext_draw_size(const lv_obj_t * obj)
+ {
+     if(obj->spec_attr) return obj->spec_attr->ext_draw_size;
+-    else return 0;
++    else return ext_small(obj);
+ }
+ 
+ lv_layer_type_t _lv_obj_get_layer_type(const lv_obj_t * obj)
+diff --git a/src/core/lv_obj_pos.c b/src/core/lv_obj_pos.c
+index c50ea3a..75eb2f4 100644
+--- a/src/core/lv_obj_pos.c
++++ b/src/core/lv_obj_pos.c
+@@ -41,10 +41,131 @@ static uint32_t layout_cnt;
+  *   GLOBAL FUNCTIONS
+  **********************/
+ 
++/*CI600: a plain pixel position or size goes straight into the object's coordinates. LVGL keeps them as properties
++ *of a local style, which costs nearly every object a style of its own, 40 bytes or more of the heap. The user
++ *flags say which of x and y, the width and the height the coordinates hold, and lv_obj_get_style_prop() answers
++ *from them through _lv_obj_pos_get(), so layouts and widgets read what the style would have said. A percentage,
++ *LV_SIZE_CONTENT, an alignment or a translation goes through the style as before, and setting one of those turns
++ *what the coordinates hold into properties first, see _lv_obj_pos_prop_set(). What differs from LVGL: a kept
++ *position is where the object is, so a change of the parent's padding or border after the fact doesn't move it,
++ *and another parent sees it where it was*/
++#define DIRECT_POS LV_OBJ_FLAG_USER_1
++#define DIRECT_W LV_OBJ_FLAG_USER_2
++#define DIRECT_H LV_OBJ_FLAG_USER_3
++
++static bool set_size_core(lv_obj_t * obj, lv_obj_t * parent, lv_coord_t w, lv_coord_t h);
++
++/*Where the object is in its parent, the x and y lv_obj_move_to() placed it with*/
++static void kept_pos(const lv_obj_t * obj, lv_coord_t * x, lv_coord_t * y)
++{
++    const lv_obj_t * parent = obj->parent;
++    lv_coord_t px = 0, py = 0;
++    if(parent) {
++        lv_coord_t border = lv_obj_get_style_border_width(parent, LV_PART_MAIN);
++        px = parent->coords.x1 + lv_obj_get_style_pad_left(parent, LV_PART_MAIN) + border;
++        py = parent->coords.y1 + lv_obj_get_style_pad_top(parent, LV_PART_MAIN) + border;
++        if(!lv_obj_has_flag(obj, LV_OBJ_FLAG_FLOATING)) {
++            px -= lv_obj_get_scroll_x(parent);
++            py -= lv_obj_get_scroll_y(parent);
++        }
++    }
++    *x = obj->coords.x1 - px;
++    *y = obj->coords.y1 - py;
++}
++
++bool _lv_obj_pos_get(const lv_obj_t * obj, lv_style_prop_t prop, lv_style_value_t * v)
++{
++    if(prop == LV_STYLE_WIDTH && (obj->flags & DIRECT_W)) {
++        v->num = lv_area_get_width(&obj->coords);
++        return true;
++    }
++    if(prop == LV_STYLE_HEIGHT && (obj->flags & DIRECT_H)) {
++        v->num = lv_area_get_height(&obj->coords);
++        return true;
++    }
++    if((prop == LV_STYLE_X || prop == LV_STYLE_Y) && (obj->flags & DIRECT_POS)) {
++        lv_coord_t x, y;
++        kept_pos(obj, &x, &y);
++        v->num = prop == LV_STYLE_X ? x : y;
++        return true;
++    }
++    return false;
++}
++
++/*prop is about to be set on the object's local style and takes over from the coordinates*/
++void _lv_obj_pos_prop_set(lv_obj_t * obj, lv_style_prop_t prop)
++{
++    bool pos = prop == LV_STYLE_X || prop == LV_STYLE_Y || prop == LV_STYLE_ALIGN || prop == LV_STYLE_TRANSLATE_X ||
++               prop == LV_STYLE_TRANSLATE_Y;
++    if(pos && (obj->flags & DIRECT_POS)) {
++        lv_coord_t x, y;
++        kept_pos(obj, &x, &y);
++        obj->flags &= ~DIRECT_POS;
++        lv_obj_set_style_x(obj, x, 0);
++        lv_obj_set_style_y(obj, y, 0);
++    }
++    if(prop == LV_STYLE_WIDTH) obj->flags &= ~DIRECT_W;
++    if(prop == LV_STYLE_HEIGHT) obj->flags &= ~DIRECT_H;
++}
++
++/*A plain pixel value, and the object placed by nothing else: no alignment, translation or property of its own*/
++static bool direct_pos(lv_obj_t * obj, lv_coord_t v)
++{
++    lv_style_value_t p;
++    return !LV_COORD_IS_SPEC(v) && obj->parent &&
++           lv_obj_get_style_align(obj, LV_PART_MAIN) == LV_ALIGN_DEFAULT &&
++           lv_obj_get_style_translate_x(obj, LV_PART_MAIN) == 0 &&
++           lv_obj_get_style_translate_y(obj, LV_PART_MAIN) == 0 &&
++           lv_obj_get_local_style_prop(obj, LV_STYLE_X, &p, 0) == LV_STYLE_RES_NOT_FOUND &&
++           lv_obj_get_local_style_prop(obj, LV_STYLE_Y, &p, 0) == LV_STYLE_RES_NOT_FOUND;
++}
++
++/*Puts the object there now. What a change of LV_STYLE_X does besides: the parent's layout or content size may
++ *depend on it*/
++static void place(lv_obj_t * obj, lv_coord_t x, lv_coord_t y)
++{
++    obj->flags |= DIRECT_POS;
++    lv_obj_move_to(obj, x, y);
++    lv_obj_mark_layout_as_dirty(obj->parent);
++}
++
++/*The other coordinate of a direct placement: the one kept, else the style's, what lv_obj_refr_pos() would use*/
++static lv_coord_t other_pos(const lv_obj_t * obj, lv_style_prop_t prop)
++{
++    lv_style_value_t v;
++    if(_lv_obj_pos_get(obj, prop, &v)) return v.num;
++    return prop == LV_STYLE_X ? lv_obj_get_style_x(obj, LV_PART_MAIN) : lv_obj_get_style_y(obj, LV_PART_MAIN);
++}
++
++static bool direct_size(lv_obj_t * obj, lv_coord_t v, lv_style_prop_t prop, bool by_layout)
++{
++    lv_style_value_t p;
++    return !LV_COORD_IS_SPEC(v) && obj->parent && !by_layout &&
++           lv_obj_get_local_style_prop(obj, prop, &p, 0) == LV_STYLE_RES_NOT_FOUND;
++}
++
++/*Sizes the object now, as lv_obj_refr_size() would from these. Then what a change of LV_STYLE_WIDTH does besides:
++ *its own layout and the parent's follow*/
++static void resize(lv_obj_t * obj, lv_coord_t w, lv_coord_t h)
++{
++    lv_obj_t * parent = obj->parent;
++    w = lv_clamp_width(w, lv_obj_get_style_min_width(obj, LV_PART_MAIN), lv_obj_get_style_max_width(obj, LV_PART_MAIN),
++                       lv_obj_get_content_width(parent));
++    h = lv_clamp_height(h, lv_obj_get_style_min_height(obj, LV_PART_MAIN),
++                        lv_obj_get_style_max_height(obj, LV_PART_MAIN), lv_obj_get_content_height(parent));
++    set_size_core(obj, parent, w, h);
++    lv_obj_mark_layout_as_dirty(obj);
++    lv_obj_mark_layout_as_dirty(parent);
++}
++
+ void lv_obj_set_pos(lv_obj_t * obj, lv_coord_t x, lv_coord_t y)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+ 
++    if(direct_pos(obj, x) && !LV_COORD_IS_SPEC(y)) {
++        place(obj, x, y);
++        return;
++    }
+     lv_obj_set_x(obj, x);
+     lv_obj_set_y(obj, y);
+ }
+@@ -53,6 +174,11 @@ void lv_obj_set_x(lv_obj_t * obj, lv_coord_t x)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+ 
++    if(direct_pos(obj, x)) {  /*CI600*/
++        place(obj, x, other_pos(obj, LV_STYLE_Y));
++        return;
++    }
++
+     lv_res_t res_x;
+     lv_style_value_t v_x;
+ 
+@@ -67,6 +193,11 @@ void lv_obj_set_y(lv_obj_t * obj, lv_coord_t y)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+ 
++    if(direct_pos(obj, y)) {  /*CI600*/
++        place(obj, other_pos(obj, LV_STYLE_X), y);
++        return;
++    }
++
+     lv_res_t res_y;
+     lv_style_value_t v_y;
+ 
+@@ -161,6 +292,12 @@ bool lv_obj_refr_size(lv_obj_t * obj)
+         lv_obj_scroll_to(obj, sl_ori, st_ori, LV_ANIM_OFF);
+     }
+ 
++    return set_size_core(obj, parent, w, h);
++}
++
++/*CI600: the rest of lv_obj_refr_size(), with the size settled, for resize() too*/
++static bool set_size_core(lv_obj_t * obj, lv_obj_t * parent, lv_coord_t w, lv_coord_t h)
++{
+     /*Do nothing if the size is not changed*/
+     /*It is very important else recursive resizing can occur without size change*/
+     if(lv_obj_get_width(obj) == w && lv_obj_get_height(obj) == h) return false;
+@@ -223,6 +360,11 @@ void lv_obj_set_size(lv_obj_t * obj, lv_coord_t w, lv_coord_t h)
+ void lv_obj_set_width(lv_obj_t * obj, lv_coord_t w)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
++    if(direct_size(obj, w, LV_STYLE_WIDTH, obj->w_layout)) {  /*CI600*/
++        obj->flags |= DIRECT_W;
++        resize(obj, w, lv_obj_get_height(obj));
++        return;
++    }
+     lv_res_t res_w;
+     lv_style_value_t v_w;
+ 
+@@ -236,6 +378,11 @@ void lv_obj_set_width(lv_obj_t * obj, lv_coord_t w)
+ void lv_obj_set_height(lv_obj_t * obj, lv_coord_t h)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
++    if(direct_size(obj, h, LV_STYLE_HEIGHT, obj->h_layout)) {  /*CI600*/
++        obj->flags |= DIRECT_H;
++        resize(obj, lv_obj_get_width(obj), h);
++        return;
++    }
+     lv_res_t res_h;
+     lv_style_value_t v_h;
+ 
+@@ -795,8 +942,19 @@ void lv_obj_move_children_by(lv_obj_t * obj, lv_coord_t x_diff, lv_coord_t y_dif
+     }
+ }
+ 
++/*CI600: an object only has a transform when a style turns or zooms it. Whether any style ever has, see
++ *lv_obj_get_style_prop(). Until one does, no point needs the walk through the parents*/
++static bool any_transform(void)
++{
++    extern uint32_t _lv_style_props_set[];
++    return (_lv_style_props_set[LV_STYLE_TRANSFORM_ANGLE >> 5] >> (LV_STYLE_TRANSFORM_ANGLE & 31) |
++            _lv_style_props_set[LV_STYLE_TRANSFORM_ZOOM >> 5] >> (LV_STYLE_TRANSFORM_ZOOM & 31)) & 1;
++}
++
+ void lv_obj_transform_point(const lv_obj_t * obj, lv_point_t * p, bool recursive, bool inv)
+ {
++    if(!any_transform()) return;  /*CI600*/
++
+     if(obj) {
+         lv_layer_type_t layer_type = _lv_obj_get_layer_type(obj);
+         bool do_tranf = layer_type == LV_LAYER_TYPE_TRANSFORM;
+@@ -821,10 +979,12 @@ void lv_obj_get_transformed_area(const lv_obj_t * obj, lv_area_t * area, bool re
+         {area->x2, area->y2},
+     };
+ 
+-    lv_obj_transform_point(obj, &p[0], recursive, inv);
+-    lv_obj_transform_point(obj, &p[1], recursive, inv);
+-    lv_obj_transform_point(obj, &p[2], recursive, inv);
+-    lv_obj_transform_point(obj, &p[3], recursive, inv);
++    if(any_transform()) {   /*CI600*/
++        lv_obj_transform_point(obj, &p[0], recursive, inv);
++        lv_obj_transform_point(obj, &p[1], recursive, inv);
++        lv_obj_transform_point(obj, &p[2], recursive, inv);
++        lv_obj_transform_point(obj, &p[3], recursive, inv);
++    }
+ 
+     area->x1 = LV_MIN4(p[0].x, p[1].x, p[2].x, p[3].x);
+     area->x2 = LV_MAX4(p[0].x, p[1].x, p[2].x, p[3].x);
 diff --git a/src/core/lv_obj_style.c b/src/core/lv_obj_style.c
-index ecffca9..274fc48 100644
+index ecffca9..50c6f32 100644
 --- a/src/core/lv_obj_style.c
 +++ b/src/core/lv_obj_style.c
-@@ -225,7 +225,10 @@ lv_style_value_t lv_obj_get_style_prop(const lv_obj_t * obj, lv_part_t part, lv_
+@@ -168,6 +168,9 @@ void lv_obj_refresh_style(lv_obj_t * obj, lv_style_selector_t selector, lv_style
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+ 
++    extern void _lv_obj_blank_refr(lv_obj_t * obj);
++    _lv_obj_blank_refr(obj);  /*CI600: whether the main part still draws nothing, see lv_obj.c*/
++
+     if(!style_refr) return;
+ 
+     lv_obj_invalidate(obj);
+@@ -223,9 +226,19 @@ void lv_obj_enable_style_refresh(bool en)
+ lv_style_value_t lv_obj_get_style_prop(const lv_obj_t * obj, lv_part_t part, lv_style_prop_t prop)
+ {
      lv_style_value_t value_act;
-     bool inheritable = lv_style_prop_has_flag(prop, LV_STYLE_PROP_INHERIT);
+-    bool inheritable = lv_style_prop_has_flag(prop, LV_STYLE_PROP_INHERIT);
      lv_style_res_t found = LV_STYLE_RES_NOT_FOUND;
 -    while(obj) {
++    /*CI600: a position or size the coordinates hold, see lv_obj_pos.c. WIDTH to Y are the first properties*/
++    extern bool _lv_obj_pos_get(const lv_obj_t * obj, lv_style_prop_t prop, lv_style_value_t * v);
++    if(prop <= LV_STYLE_Y && part == LV_PART_MAIN &&
++       (obj->flags & (LV_OBJ_FLAG_USER_1 | LV_OBJ_FLAG_USER_2 | LV_OBJ_FLAG_USER_3)) &&
++       _lv_obj_pos_get(obj, prop, &value_act)) {
++        return value_act;
++    }
 +    /*CI600: one no style has ever had is the default, without looking*/
 +    extern uint32_t _lv_style_props_set[];
 +    bool never = prop < _LV_STYLE_NUM_BUILT_IN_PROPS && !(_lv_style_props_set[prop >> 5] & (1UL << (prop & 31)));
++    bool inheritable = !never && lv_style_prop_has_flag(prop, LV_STYLE_PROP_INHERIT);
 +    while(obj && !never) {
          found = get_prop_core(obj, part, prop, &value_act);
          if(found == LV_STYLE_RES_FOUND) break;
          if(!inheritable) break;
-@@ -271,6 +274,10 @@ void lv_obj_set_local_style_prop(lv_obj_t * obj, lv_style_prop_t prop, lv_style_
+@@ -270,7 +283,14 @@ lv_style_value_t lv_obj_get_style_prop(const lv_obj_t * obj, lv_part_t part, lv_
+ void lv_obj_set_local_style_prop(lv_obj_t * obj, lv_style_prop_t prop, lv_style_value_t value,
                                   lv_style_selector_t selector)
  {
++    /*CI600: the coordinates may hold the position or size this property takes over, see lv_obj_pos.c*/
++    extern void _lv_obj_pos_prop_set(lv_obj_t * obj, lv_style_prop_t prop);
++    if(lv_obj_style_get_selector_part(selector) == LV_PART_MAIN) _lv_obj_pos_prop_set(obj, prop);
      lv_style_t * style = get_local_style(obj, selector);
 +    /*CI600: setting the value it has already doesn't repaint the object. Compares the whole union:
 +     *never "same" when it isn't, at worst "different" when it is (unused bytes of a colour)*/
@@ -45,6 +438,523 @@ index ecffca9..274fc48 100644
      lv_style_set_prop(style, prop, value);
      lv_obj_refresh_style(obj, selector, prop);
  }
+@@ -278,6 +298,8 @@ void lv_obj_set_local_style_prop(lv_obj_t * obj, lv_style_prop_t prop, lv_style_
+ void lv_obj_set_local_style_prop_meta(lv_obj_t * obj, lv_style_prop_t prop, uint16_t meta,
+                                       lv_style_selector_t selector)
+ {
++    extern void _lv_obj_pos_prop_set(lv_obj_t * obj, lv_style_prop_t prop);
++    if(lv_obj_style_get_selector_part(selector) == LV_PART_MAIN) _lv_obj_pos_prop_set(obj, prop);  /*CI600*/
+     lv_style_t * style = get_local_style(obj, selector);
+     lv_style_set_prop_meta(style, prop, meta);
+     lv_obj_refresh_style(obj, selector, prop);
+@@ -603,9 +625,21 @@ static _lv_obj_style_t * get_trans_style(lv_obj_t * obj,  lv_style_selector_t se
+ }
+ 
+ 
++/*CI600: a property's bit in prop1 of a style with several, see lv_style_set_prop_internal(). A style that can't have
++ *the property is skipped without a look through its properties. One with a single property has the property's id
++ *in prop1 and a constant one LV_STYLE_PROP_ANY, both go to lv_style_get_prop_inlined() as before*/
++#define LV_STYLE_PROP_BIT(prop) ((uint16_t)(1u << ((prop) % 15)))
++static inline bool style_may_have(const lv_style_t * style, uint8_t group, uint16_t bit)
++{
++    if((style->has_group & group) == 0) return false;
++    if(style->prop_cnt > 1 && style->prop1 != LV_STYLE_PROP_ANY && (style->prop1 & bit) == 0) return false;
++    return true;
++}
++
+ static lv_style_res_t get_prop_core(const lv_obj_t * obj, lv_part_t part, lv_style_prop_t prop, lv_style_value_t * v)
+ {
+     uint8_t group = 1 << _lv_style_get_prop_group(prop);
++    uint16_t bit = LV_STYLE_PROP_BIT(prop);
+     int32_t weight = -1;
+     lv_state_t state = obj->state;
+     lv_state_t state_inv = ~state;
+@@ -621,8 +655,8 @@ static lv_style_res_t get_prop_core(const lv_obj_t * obj, lv_part_t part, lv_sty
+         lv_part_t part_act = lv_obj_style_get_selector_part(obj->styles[i].selector);
+ 
+         if(part_act != part) continue;
+-        if((obj_style->style->has_group & group) == 0) continue;
+-        found = lv_style_get_prop(obj_style->style, prop, &value_tmp);
++        if(!style_may_have(obj_style->style, group, bit)) continue;
++        found = lv_style_get_prop_inlined(obj_style->style, prop, &value_tmp);
+         if(found == LV_STYLE_RES_FOUND) {
+             *v = value_tmp;
+             return LV_STYLE_RES_FOUND;
+@@ -633,7 +667,7 @@ static lv_style_res_t get_prop_core(const lv_obj_t * obj, lv_part_t part, lv_sty
+     }
+ 
+     for(; i < obj->style_cnt; i++) {
+-        if((obj->styles[i].style->has_group & group) == 0) continue;
++        if(!style_may_have(obj->styles[i].style, group, bit)) continue;
+         _lv_obj_style_t * obj_style = &obj->styles[i];
+         lv_part_t part_act = lv_obj_style_get_selector_part(obj->styles[i].selector);
+         lv_state_t state_act = lv_obj_style_get_selector_state(obj->styles[i].selector);
+@@ -646,7 +680,7 @@ static lv_style_res_t get_prop_core(const lv_obj_t * obj, lv_part_t part, lv_sty
+         /*Check only better candidates*/
+         if(state_act <= weight) continue;
+ 
+-        found = lv_style_get_prop(obj_style->style, prop, &value_tmp);
++        found = lv_style_get_prop_inlined(obj_style->style, prop, &value_tmp);
+ 
+         if(found == LV_STYLE_RES_FOUND) {
+             if(state_act == state) {
+diff --git a/src/core/lv_refr.c b/src/core/lv_refr.c
+index bfd2748..f53113b 100644
+--- a/src/core/lv_refr.c
++++ b/src/core/lv_refr.c
+@@ -127,6 +127,22 @@ void lv_refr_now(lv_disp_t * disp)
+     }
+ }
+ 
++/*CI600: the draw events an object takes besides LV_EVENT_DRAW_MAIN, and whether DRAW_MAIN does anything. Every
++ *object in a strip gets six of them for each strip it's in, most for nothing. Without callbacks of its own an object
++ *only has its class's handling: no class the panel builds takes the begin and end events (lv_led would), DRAW_POST is
++ *lv_obj_draw()'s scrollbar, rounded clip and border drawn last, none of which a blank one that doesn't scroll has,
++ *and a blank plain object draws nothing in DRAW_MAIN either, see _lv_obj_blank_refr()*/
++#define DRAWS_POST 1
++#define DRAWS_MAIN 2
++#define DRAWS_ALL 4
++static uint32_t draw_events(const lv_obj_t * obj)
++{
++    if(obj->spec_attr && obj->spec_attr->event_dsc_cnt) return DRAWS_POST | DRAWS_MAIN | DRAWS_ALL;
++    bool blank = (obj->flags & (LV_OBJ_FLAG_USER_4 | LV_OBJ_FLAG_SCROLLABLE)) == LV_OBJ_FLAG_USER_4;
++    if(!blank) return DRAWS_POST | DRAWS_MAIN;
++    return obj->class_p == &lv_obj_class ? 0 : DRAWS_MAIN;
++}
++
+ void lv_obj_redraw(lv_draw_ctx_t * draw_ctx, lv_obj_t * obj)
+ {
+     const lv_area_t * clip_area_ori = draw_ctx->clip_area;
+@@ -141,12 +157,13 @@ void lv_obj_redraw(lv_draw_ctx_t * draw_ctx, lv_obj_t * obj)
+     /*If the object is visible on the current clip area OR has overflow visible draw it.
+      *With overflow visible drawing should happen to apply the masks which might affect children */
+     bool should_draw = com_clip_res || lv_obj_has_flag(obj, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
++    uint32_t events = should_draw ? draw_events(obj) : 0;
+     if(should_draw) {
+         draw_ctx->clip_area = &clip_coords_for_obj;
+ 
+-        lv_event_send(obj, LV_EVENT_DRAW_MAIN_BEGIN, draw_ctx);
+-        lv_event_send(obj, LV_EVENT_DRAW_MAIN, draw_ctx);
+-        lv_event_send(obj, LV_EVENT_DRAW_MAIN_END, draw_ctx);
++        if(events & DRAWS_ALL) lv_event_send(obj, LV_EVENT_DRAW_MAIN_BEGIN, draw_ctx);
++        if(events & DRAWS_MAIN) lv_event_send(obj, LV_EVENT_DRAW_MAIN, draw_ctx);
++        if(events & DRAWS_ALL) lv_event_send(obj, LV_EVENT_DRAW_MAIN_END, draw_ctx);
+ #if LV_USE_REFR_DEBUG
+         lv_color_t debug_color = lv_color_make(lv_rand(0, 0xFF), lv_rand(0, 0xFF), lv_rand(0, 0xFF));
+         lv_draw_rect_dsc_t draw_dsc;
+@@ -188,9 +205,9 @@ void lv_obj_redraw(lv_draw_ctx_t * draw_ctx, lv_obj_t * obj)
+         draw_ctx->clip_area = &clip_coords_for_obj;
+ 
+         /*If all the children are redrawn make 'post draw' draw*/
+-        lv_event_send(obj, LV_EVENT_DRAW_POST_BEGIN, draw_ctx);
+-        lv_event_send(obj, LV_EVENT_DRAW_POST, draw_ctx);
+-        lv_event_send(obj, LV_EVENT_DRAW_POST_END, draw_ctx);
++        if(events & DRAWS_ALL) lv_event_send(obj, LV_EVENT_DRAW_POST_BEGIN, draw_ctx);
++        if(events & DRAWS_POST) lv_event_send(obj, LV_EVENT_DRAW_POST, draw_ctx);
++        if(events & DRAWS_ALL) lv_event_send(obj, LV_EVENT_DRAW_POST_END, draw_ctx);
+     }
+ 
+     draw_ctx->clip_area = clip_area_ori;
+@@ -662,35 +679,22 @@ static void refr_area(const lv_area_t * area_p)
+ 
+     int32_t max_row = get_max_row(disp_refr, w, h);
+ 
++    /*CI600: an area in more than one strip has them end where a row of 8 lines does, wherever it starts. The
++     *display's tiles, a JPEG's MCU rows and a screenshot's tiles are that high, and are then drawn in one strip each*/
+     lv_coord_t row;
+-    lv_coord_t row_last = 0;
+     lv_area_t sub_area;
+-    for(row = area_p->y1; row + max_row - 1 <= y2; row += max_row) {
++    for(row = area_p->y1; row <= y2; row = sub_area.y2 + 1) {
+         /*Calc. the next y coordinates of draw_buf*/
+         sub_area.x1 = area_p->x1;
+         sub_area.x2 = area_p->x2;
+         sub_area.y1 = row;
+         sub_area.y2 = row + max_row - 1;
+-        draw_ctx->buf_area = &sub_area;
+-        draw_ctx->clip_area = &sub_area;
+-        draw_ctx->buf = disp_refr->driver->draw_buf->buf_act;
++        if(sub_area.y2 < y2 && max_row >= 8) sub_area.y2 = ((row + max_row) & ~7) - 1;
+         if(sub_area.y2 > y2) sub_area.y2 = y2;
+-        row_last = sub_area.y2;
+-        if(y2 == row_last) disp_refr->driver->draw_buf->last_part = 1;
+-        refr_area_part(draw_ctx);
+-    }
+-
+-    /*If the last y coordinates are not handled yet ...*/
+-    if(y2 != row_last) {
+-        /*Calc. the next y coordinates of draw_buf*/
+-        sub_area.x1 = area_p->x1;
+-        sub_area.x2 = area_p->x2;
+-        sub_area.y1 = row;
+-        sub_area.y2 = y2;
+         draw_ctx->buf_area = &sub_area;
+         draw_ctx->clip_area = &sub_area;
+         draw_ctx->buf = disp_refr->driver->draw_buf->buf_act;
+-        disp_refr->driver->draw_buf->last_part = 1;
++        if(sub_area.y2 == y2) disp_refr->driver->draw_buf->last_part = 1;
+         refr_area_part(draw_ctx);
+     }
+ }
+@@ -748,20 +752,7 @@ static void refr_area_part(lv_draw_ctx_t * draw_ctx)
+             dsc.bg_opa = disp_refr->bg_opa;
+             draw_ctx->draw_bg(draw_ctx, &dsc, &a);
+         }
+-        else if(disp_refr->bg_img) {
+-            lv_img_header_t header;
+-            lv_res_t res = lv_img_decoder_get_info(disp_refr->bg_img, &header);
+-            if(res == LV_RES_OK) {
+-                lv_draw_img_dsc_t dsc;
+-                lv_draw_img_dsc_init(&dsc);
+-                dsc.opa = disp_refr->bg_opa;
+-                lv_draw_img(draw_ctx, &dsc, &a, disp_refr->bg_img);
+-            }
+-            else {
+-                LV_LOG_WARN("Can't draw the background image");
+-            }
+-        }
+-        else {
++        else {  /*CI600: no background image for a display, see lv_draw_sw_rect()*/
+             lv_draw_rect_dsc_t dsc;
+             lv_draw_rect_dsc_init(&dsc);
+             dsc.bg_color = disp_refr->bg_color;
+@@ -878,9 +869,10 @@ static void refr_obj_and_children(lv_draw_ctx_t * draw_ctx, lv_obj_t * top_obj)
+         }
+ 
+         /*Call the post draw draw function of the parents of the to object*/
+-        lv_event_send(parent, LV_EVENT_DRAW_POST_BEGIN, (void *)draw_ctx);
+-        lv_event_send(parent, LV_EVENT_DRAW_POST, (void *)draw_ctx);
+-        lv_event_send(parent, LV_EVENT_DRAW_POST_END, (void *)draw_ctx);
++        uint32_t events = draw_events(parent);
++        if(events & DRAWS_ALL) lv_event_send(parent, LV_EVENT_DRAW_POST_BEGIN, (void *)draw_ctx);
++        if(events & DRAWS_POST) lv_event_send(parent, LV_EVENT_DRAW_POST, (void *)draw_ctx);
++        if(events & DRAWS_ALL) lv_event_send(parent, LV_EVENT_DRAW_POST_END, (void *)draw_ctx);
+ 
+         /*The new border will be the last parents,
+          *so the 'younger' brothers of parent will be refreshed*/
+diff --git a/src/draw/lv_draw_label.c b/src/draw/lv_draw_label.c
+index daf4474..8b21959 100644
+--- a/src/draw/lv_draw_label.c
++++ b/src/draw/lv_draw_label.c
+@@ -13,6 +13,7 @@
+ #include "../core/lv_refr.h"
+ #include "../misc/lv_bidi.h"
+ #include "../misc/lv_assert.h"
++#include "sw/lv_draw_sw.h"
+ 
+ /*********************
+  *      DEFINES
+@@ -284,7 +285,10 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_label(lv_draw_ctx_t * draw_ctx, const lv_draw
+ 
+             if(cmd_state == CMD_STATE_IN) color = recolor;
+ 
+-            letter_w = lv_font_get_glyph_width(font, letter, letter_next);
++            /*CI600: the letter's glyph once, for its width and to draw it*/
++            lv_font_glyph_dsc_t g;
++            bool g_ret = lv_font_get_glyph_dsc(font, &g, letter, letter_next);
++            letter_w = g_ret ? g.adv_w : 0;
+ 
+             if(sel_start != 0xFFFF && sel_end != 0xFFFF) {
+                 if(logical_char_pos >= sel_start && logical_char_pos < sel_end) {
+@@ -299,7 +303,11 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_label(lv_draw_ctx_t * draw_ctx, const lv_draw
+             }
+ 
+             dsc_mod.color = color;
+-            lv_draw_letter(draw_ctx, &dsc_mod, &pos, letter);
++            extern void _lv_draw_sw_letter_glyph(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc,
++                                                 const lv_point_t * pos_p, uint32_t letter, const lv_font_glyph_dsc_t * g,
++                                                 bool g_ret);
++            if(draw_ctx->draw_letter == lv_draw_sw_letter) _lv_draw_sw_letter_glyph(draw_ctx, &dsc_mod, &pos, letter, &g, g_ret);
++            else lv_draw_letter(draw_ctx, &dsc_mod, &pos, letter);
+ 
+             if(letter_w > 0) {
+                 pos.x += letter_w + dsc->letter_space;
+@@ -332,6 +340,12 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_label(lv_draw_ctx_t * draw_ctx, const lv_draw
+         lv_mem_buf_release(bidi_txt);
+         bidi_txt = NULL;
+ #endif
++        /*Go the next line position*/
++        pos.y += line_height;
++
++        /*CI600: whether the next line is drawn at all before it's laid out, not after*/
++        if(pos.y > draw_ctx->clip_area->y2) return;
++
+         /*Go to next line*/
+         line_start = line_end;
+         line_end += _lv_txt_get_next_line(&txt[line_start], font, dsc->letter_space, w, NULL, dsc->flag);
+@@ -351,11 +365,6 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_label(lv_draw_ctx_t * draw_ctx, const lv_draw
+                 lv_txt_get_width(&txt[line_start], line_end - line_start, font, dsc->letter_space, dsc->flag);
+             pos.x += lv_area_get_width(coords) - line_width;
+         }
+-
+-        /*Go the next line position*/
+-        pos.y += line_height;
+-
+-        if(pos.y > draw_ctx->clip_area->y2) return;
+     }
+ 
+     LV_ASSERT_MEM_INTEGRITY();
+diff --git a/src/draw/sw/lv_draw_sw.c b/src/draw/sw/lv_draw_sw.c
+index 1c0c6d4..d88b8da 100644
+--- a/src/draw/sw/lv_draw_sw.c
++++ b/src/draw/sw/lv_draw_sw.c
+@@ -48,20 +48,14 @@ void lv_draw_sw_init_ctx(lv_disp_drv_t * drv, lv_draw_ctx_t * draw_ctx)
+     draw_sw_ctx->base_draw.draw_rect = lv_draw_sw_rect;
+     draw_sw_ctx->base_draw.draw_bg = lv_draw_sw_bg;
+     draw_sw_ctx->base_draw.draw_letter = lv_draw_sw_letter;
+-    draw_sw_ctx->base_draw.draw_img_decoded = lv_draw_sw_img_decoded;
++    /*CI600: no draw_img_decoded, draw_polygon, draw_transform or layers. The panel has no images, canvas, opacity
++     *or transformed layers, and left out here the linker drops 13 KB of flash. lv_draw_img_decoded() and
++     *lv_draw_transform() return on the NULL and lv_draw_layer_create() gives none. lv_draw_polygon() is only called
++     *by lv_canvas, which is off*/
+     draw_sw_ctx->base_draw.draw_line = lv_draw_sw_line;
+-    draw_sw_ctx->base_draw.draw_polygon = lv_draw_sw_polygon;
+-#if LV_DRAW_COMPLEX
+-    draw_sw_ctx->base_draw.draw_transform = lv_draw_sw_transform;
+-#endif
+     draw_sw_ctx->base_draw.wait_for_finish = lv_draw_sw_wait_for_finish;
+     draw_sw_ctx->base_draw.buffer_copy = lv_draw_sw_buffer_copy;
+-    draw_sw_ctx->base_draw.layer_init = lv_draw_sw_layer_create;
+-    draw_sw_ctx->base_draw.layer_adjust = lv_draw_sw_layer_adjust;
+-    draw_sw_ctx->base_draw.layer_blend = lv_draw_sw_layer_blend;
+-    draw_sw_ctx->base_draw.layer_destroy = lv_draw_sw_layer_destroy;
+     draw_sw_ctx->blend = lv_draw_sw_blend_basic;
+-    draw_ctx->layer_instance_size = sizeof(lv_draw_sw_layer_ctx_t);
+ }
+ 
+ void lv_draw_sw_deinit_ctx(lv_disp_drv_t * drv, lv_draw_ctx_t * draw_ctx)
+diff --git a/src/draw/sw/lv_draw_sw_blend.c b/src/draw/sw/lv_draw_sw_blend.c
+index a7c4313..9dd06ef 100644
+--- a/src/draw/sw/lv_draw_sw_blend.c
++++ b/src/draw/sw/lv_draw_sw_blend.c
+@@ -168,41 +168,10 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_basic(lv_draw_ctx_t * draw_ctx,
+     lv_area_move(&blend_area, -draw_ctx->buf_area->x1, -draw_ctx->buf_area->y1);
+ 
+ 
+-    if(disp->driver->set_px_cb) {
+-        if(dsc->src_buf == NULL) {
+-            fill_set_px(dest_buf, &blend_area, dest_stride, dsc->color, dsc->opa, mask, mask_stride);
+-        }
+-        else {
+-            map_set_px(dest_buf, &blend_area, dest_stride, src_buf, src_stride, dsc->opa, mask, mask_stride);
+-        }
+-    }
+-#if LV_COLOR_SCREEN_TRANSP
+-    else if(disp->driver->screen_transp) {
+-        if(dsc->src_buf == NULL) {
+-            fill_argb(dest_buf, &blend_area, dest_stride, dsc->color, dsc->opa, mask, mask_stride);
+-        }
+-        else {
+-            map_argb(dest_buf, &blend_area, dest_stride, src_buf, src_stride, dsc->opa, mask, mask_stride, dsc->blend_mode);
+-        }
+-    }
+-#endif
+-    else if(dsc->blend_mode == LV_BLEND_MODE_NORMAL) {
+-        if(dsc->src_buf == NULL) {
+-            fill_normal(dest_buf, &blend_area, dest_stride, dsc->color, dsc->opa, mask, mask_stride);
+-        }
+-        else {
+-            map_normal(dest_buf, &blend_area, dest_stride, src_buf, src_stride, dsc->opa, mask, mask_stride);
+-        }
+-    }
+-    else {
+-#if LV_DRAW_COMPLEX
+-        if(dsc->src_buf == NULL) {
+-            fill_blended(dest_buf, &blend_area, dest_stride, dsc->color, dsc->opa, mask, mask_stride, dsc->blend_mode);
+-        }
+-        else {
+-            map_blended(dest_buf, &blend_area, dest_stride, src_buf, src_stride, dsc->opa, mask, mask_stride, dsc->blend_mode);
+-        }
+-#endif
++    /*CI600: a colour filled in, with or without a mask, is all the panel draws through here. No set_px_cb, no
++     *blend modes, and no pixel maps: those come from images and layers, which it hasn't. 6 KB of flash*/
++    if(dsc->src_buf == NULL) {
++        fill_normal(dest_buf, &blend_area, dest_stride, dsc->color, dsc->opa, mask, mask_stride);
+     }
+ }
+ 
+diff --git a/src/draw/sw/lv_draw_sw_letter.c b/src/draw/sw/lv_draw_sw_letter.c
+index ee27bc6..78cf713 100644
+--- a/src/draw/sw/lv_draw_sw_letter.c
++++ b/src/draw/sw/lv_draw_sw_letter.c
+@@ -92,11 +92,23 @@ const uint8_t _lv_bpp8_opa_table[256] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1
+  * @param color color of letter
+  * @param opa opacity of letter (0..255)
+  */
++void _lv_draw_sw_letter_glyph(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc, const lv_point_t * pos_p,
++                              uint32_t letter, const lv_font_glyph_dsc_t * g_p, bool g_ret);
++
+ void lv_draw_sw_letter(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc,  const lv_point_t * pos_p,
+                        uint32_t letter)
+ {
+     lv_font_glyph_dsc_t g;
+     bool g_ret = lv_font_get_glyph_dsc(dsc->font, &g, letter, '\0');
++    _lv_draw_sw_letter_glyph(draw_ctx, dsc, pos_p, letter, &g, g_ret);
++}
++
++/*CI600: lv_draw_sw_letter() with the letter's glyph and whether it was found, looked up with the next letter or
++ *without: that only changes its advance. lv_draw_label() has it already from the letter's width*/
++void _lv_draw_sw_letter_glyph(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc, const lv_point_t * pos_p,
++                              uint32_t letter, const lv_font_glyph_dsc_t * g_p, bool g_ret)
++{
++    lv_font_glyph_dsc_t g = *g_p;
+     if(g_ret == false) {
+         /*Add warning if the dsc is not found
+          *but do not print warning for non printable ASCII chars (e.g. '\n')*/
+@@ -162,6 +174,45 @@ void lv_draw_sw_letter(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc
+  *   STATIC FUNCTIONS
+  **********************/
+ 
++/*CI600: rows row_start to row_end - 1 and columns col_start to col_end - 1 of a 4 bpp letter, box_w wide, at pos in
++ *the draw buffer, as lv_draw_sw_blend_basic() would put it there from the mask at full opacity: the colour where
++ *the letter covers a pixel, mixed where it covers some, the pixel as it was where none. Mixing by 0 leaves it so*/
++static void LV_ATTRIBUTE_FAST_MEM draw_letter_4bpp(lv_draw_ctx_t * draw_ctx, lv_color_t color, const lv_point_t * pos,
++                                                   const uint8_t * map_p, int32_t box_w, int32_t col_start,
++                                                   int32_t col_end, int32_t row_start, int32_t row_end)
++{
++    lv_coord_t stride = lv_area_get_width(draw_ctx->buf_area);
++    lv_color_t * row_px = (lv_color_t *)draw_ctx->buf + stride * (pos->y + row_start - draw_ctx->buf_area->y1) +
++                          (pos->x + col_start - draw_ctx->buf_area->x1);
++#define LETTER_PX(px, v) if((v) == 0xF) *(px) = color; else if(v) *(px) = lv_color_mix(color, *(px), _lv_bpp4_opa_table[v])
++    for(int32_t row = row_start; row < row_end; row++, row_px += stride) {
++        uint32_t at = (uint32_t)(row * box_w + col_start) * 4;  /*the row's first pixel, in bits into the letter*/
++        const uint8_t * m = map_p + (at >> 3);
++        lv_color_t * px = row_px;
++        int32_t n = col_end - col_start;
++        if((at & 4) && n > 0) {
++            LETTER_PX(px, *m & 0xF);
++            m++;
++            px++;
++            n--;
++        }
++        for(; n >= 2; n -= 2, m++, px += 2) {  /*two a byte, none or both covered often*/
++            if(*m == 0) continue;
++            if(*m == 0xFF) {
++                px[0] = color;
++                px[1] = color;
++                continue;
++            }
++            LETTER_PX(px, *m >> 4);
++            LETTER_PX(px + 1, *m & 0xF);
++        }
++        if(n) {
++            LETTER_PX(px, *m >> 4);
++        }
++    }
++#undef LETTER_PX
++}
++
+ static void LV_ATTRIBUTE_FAST_MEM draw_letter_normal(lv_draw_ctx_t * draw_ctx, const lv_draw_label_dsc_t * dsc,
+                                                      const lv_point_t * pos, lv_font_glyph_dsc_t * g, const uint8_t * map_p)
+ {
+@@ -218,10 +269,10 @@ static void LV_ATTRIBUTE_FAST_MEM draw_letter_normal(lv_draw_ctx_t * draw_ctx, c
+             return; /*Invalid bpp. Can't render the letter*/
+     }
+ 
+-    static lv_opa_t opa_table[256];
++    static lv_opa_t opa_table[16];      /*CI600: our fonts are 4 bpp, an 8 bpp letter would ignore opa*/
+     static lv_opa_t prev_opa = LV_OPA_TRANSP;
+     static uint32_t prev_bpp = 0;
+-    if(opa < LV_OPA_MAX) {
++    if(opa < LV_OPA_MAX && shades <= 16) {
+         if(prev_opa != opa || prev_bpp != bpp) {
+             uint32_t i;
+             for(i = 0; i < shades; i++) {
+@@ -244,6 +295,19 @@ static void LV_ATTRIBUTE_FAST_MEM draw_letter_normal(lv_draw_ctx_t * draw_ctx, c
+     int32_t row_start = pos->y >= draw_ctx->clip_area->y1 ? 0 : draw_ctx->clip_area->y1 - pos->y;
+     int32_t row_end   = pos->y + box_h <= draw_ctx->clip_area->y2 ? box_h : draw_ctx->clip_area->y2 - pos->y + 1;
+ 
++#if LV_DRAW_COMPLEX
++    /*CI600: our fonts' letters at full opacity straight into the draw buffer, without the mask and its blend, unless
++     *a mask is on the screen there or another blend is in place*/
++    if(bpp == 4 && opa >= LV_OPA_MAX && ((lv_draw_sw_ctx_t *)draw_ctx)->blend == lv_draw_sw_blend_basic &&
++       _lv_refr_get_disp_refreshing()->driver->antialiasing) {
++        lv_area_t a = {pos->x + col_start, pos->y + row_start, pos->x + col_end - 1, pos->y + row_start + row_end};
++        if(!lv_draw_mask_is_any(&a)) {
++            draw_letter_4bpp(draw_ctx, dsc->color, pos, map_p, box_w, col_start, col_end, row_start, row_end);
++            return;
++        }
++    }
++#endif
++
+     /*Move on the map too*/
+     uint32_t bit_ofs = (row_start * width_bit) + (col_start * bpp);
+     map_p += bit_ofs >> 3;
+@@ -287,7 +351,25 @@ static void LV_ATTRIBUTE_FAST_MEM draw_letter_normal(lv_draw_ctx_t * draw_ctx, c
+         int32_t mask_p_start = mask_p;
+ #endif
+         bitmask = bitmask_init >> col_bit;
+-        for(col = col_start; col < col_end; col++) {
++        if(bpp == 4) {
++            /*CI600: our fonts' two pixels a byte as they come, ending where the loop below would. Both opacity
++             *tables have 0 for 0*/
++            int32_t n = col_end - col_start;
++            if(col_bit && n > 0) {
++                mask_buf[mask_p++] = bpp_opa_table_p[*map_p++ & 0xF];
++                col_bit = 0;
++                n--;
++            }
++            for(; n >= 2; n -= 2, map_p++, mask_p += 2) {
++                mask_buf[mask_p] = bpp_opa_table_p[*map_p >> 4];
++                mask_buf[mask_p + 1] = bpp_opa_table_p[*map_p & 0xF];
++            }
++            if(n) {
++                mask_buf[mask_p++] = bpp_opa_table_p[*map_p >> 4];
++                col_bit = 4;
++            }
++        }
++        else for(col = col_start; col < col_end; col++) {
+             /*Load the pixel's opacity into the mask*/
+             letter_px = (*map_p & bitmask) >> (col_bit_max - col_bit);
+             if(letter_px) {
+diff --git a/src/draw/sw/lv_draw_sw_rect.c b/src/draw/sw/lv_draw_sw_rect.c
+index a1e620b..2becfd9 100644
+--- a/src/draw/sw/lv_draw_sw_rect.c
++++ b/src/draw/sw/lv_draw_sw_rect.c
+@@ -68,12 +68,9 @@ static void draw_border_simple(lv_draw_ctx_t * draw_ctx, const lv_area_t * outer
+ 
+ void lv_draw_sw_rect(lv_draw_ctx_t * draw_ctx, const lv_draw_rect_dsc_t * dsc, const lv_area_t * coords)
+ {
+-#if LV_DRAW_COMPLEX
+-    draw_shadow(draw_ctx, dsc, coords);
+-#endif
+-
++    /*CI600: no shadow, background image or gradient. The UI has none, and not called they, the image decoder and
++     *its cache are 12 KB of flash the linker drops. A style that sets one draws without it*/
+     draw_bg(draw_ctx, dsc, coords);
+-    draw_bg_img(draw_ctx, dsc, coords);
+ 
+     draw_border(draw_ctx, dsc, coords);
+ 
+@@ -89,7 +86,6 @@ void lv_draw_sw_bg(lv_draw_ctx_t * draw_ctx, const lv_draw_rect_dsc_t * dsc, con
+ #endif
+ 
+     draw_bg(draw_ctx, dsc, coords);
+-    draw_bg_img(draw_ctx, dsc, coords);
+ }
+ 
+ 
+@@ -115,9 +111,8 @@ static void draw_bg(lv_draw_ctx_t * draw_ctx, const lv_draw_rect_dsc_t * dsc, co
+     lv_area_t clipped_coords;
+     if(!_lv_area_intersect(&clipped_coords, &bg_coords, draw_ctx->clip_area)) return;
+ 
+-    lv_grad_dir_t grad_dir = dsc->bg_grad.dir;
+-    lv_color_t bg_color    = grad_dir == LV_GRAD_DIR_NONE ? dsc->bg_color : dsc->bg_grad.stops[0].color;
+-    if(bg_color.full == dsc->bg_grad.stops[1].color.full) grad_dir = LV_GRAD_DIR_NONE;
++    const lv_grad_dir_t grad_dir = LV_GRAD_DIR_NONE;    /*CI600: see lv_draw_sw_rect()*/
++    lv_color_t bg_color = dsc->bg_color;
+ 
+     bool mask_any = lv_draw_mask_is_any(&bg_coords);
+     lv_draw_sw_blend_dsc_t blend_dsc = {0};
+@@ -168,7 +163,7 @@ static void draw_bg(lv_draw_ctx_t * draw_ctx, const lv_draw_rect_dsc_t * dsc, co
+ 
+ 
+     /*Get gradient if appropriate*/
+-    lv_grad_t * grad = lv_gradient_get(&dsc->bg_grad, coords_bg_w, coords_bg_h);
++    lv_grad_t * const grad = NULL;
+     if(grad && grad_dir == LV_GRAD_DIR_HOR) {
+         blend_dsc.src_buf = grad->map + clipped_coords.x1 - bg_coords.x1;
+     }
 diff --git a/src/font/lv_font_fmt_txt.c b/src/font/lv_font_fmt_txt.c
 index 78beaff..33ea77e 100644
 --- a/src/font/lv_font_fmt_txt.c
@@ -85,20 +995,22 @@ index 78beaff..33ea77e 100644
  
      /*Check the cache first*/
 diff --git a/src/misc/lv_style.c b/src/misc/lv_style.c
-index 994be81..b9b5dfe 100644
+index 994be81..1ebb03f 100644
 --- a/src/misc/lv_style.c
 +++ b/src/misc/lv_style.c
-@@ -35,6 +35,9 @@ static void lv_style_set_prop_meta_helper(lv_style_prop_t prop, lv_style_value_t
+@@ -35,6 +35,11 @@ static void lv_style_set_prop_meta_helper(lv_style_prop_t prop, lv_style_value_t
   *  GLOBAL VARIABLES
   **********************/
  
 +/*CI600: the built-in properties any style has ever had, see lv_obj_get_style_prop()*/
 +uint32_t _lv_style_props_set[(_LV_STYLE_NUM_BUILT_IN_PROPS + 31) / 32];
++/*CI600: a property's bit in prop1 of a style with several, the same in lv_obj_style.c*/
++#define LV_STYLE_PROP_BIT(prop) ((uint16_t)(1u << ((prop) % 15)))
 +
  const uint8_t _lv_style_builtin_prop_flag_lookup_table[_LV_STYLE_NUM_BUILT_IN_PROPS] = {
      [LV_STYLE_WIDTH] =                    LV_STYLE_PROP_LAYOUT_REFR,
      [LV_STYLE_MIN_WIDTH] =                LV_STYLE_PROP_LAYOUT_REFR,
-@@ -423,6 +426,7 @@ static void lv_style_set_prop_internal(lv_style_t * style, lv_style_prop_t prop_
+@@ -423,6 +428,7 @@ static void lv_style_set_prop_internal(lv_style_t * style, lv_style_prop_t prop_
      }
  
      lv_style_prop_t prop_id = LV_STYLE_PROP_ID_MASK(prop_and_meta);
@@ -106,8 +1018,140 @@ index 994be81..b9b5dfe 100644
  
      if(style->prop_cnt > 1) {
          uint8_t * tmp = style->v_p.values_and_props + style->prop_cnt * sizeof(lv_style_value_t);
+@@ -475,6 +481,7 @@ static void lv_style_set_prop_internal(lv_style_t * style, lv_style_prop_t prop_
+         props[0] = style->prop1;
+         values[0] = value_tmp;
+         value_adjustment_helper(prop_and_meta, value, &props[1], &values[1]);
++        style->prop1 = LV_STYLE_PROP_BIT(LV_STYLE_PROP_ID_MASK(props[0]));  /*CI600*/
+     }
+     else {
+         style->prop_cnt = 1;
+@@ -483,5 +490,8 @@ static void lv_style_set_prop_internal(lv_style_t * style, lv_style_prop_t prop_
+ 
+     uint8_t group = _lv_style_get_prop_group(prop_id);
+     style->has_group |= 1 << group;
++    /*CI600: with several properties prop1 is free, so it holds a bit per property modulo 15 for get_prop_core().
++     *15 keeps it under LV_STYLE_PROP_ANY, which marks a constant style. Removing a property leaves its bit*/
++    if(style->prop_cnt > 1) style->prop1 |= LV_STYLE_PROP_BIT(prop_id);
+ }
+ 
+diff --git a/src/misc/lv_tlsf.c b/src/misc/lv_tlsf.c
+index 27e0a46..795bf47 100644
+--- a/src/misc/lv_tlsf.c
++++ b/src/misc/lv_tlsf.c
+@@ -224,7 +224,7 @@ enum tlsf_public {
+     ** values require more memory in the control structure. Values of
+     ** 4 or 5 are typical.
+     */
+-    SL_INDEX_COUNT_LOG2 = 5,
++    SL_INDEX_COUNT_LOG2 = 4,    /*CI600: 444 bytes less of the heap for list heads, a 14 KB heap has no use for 32*/
+ };
+ 
+ /* Private constants: do not modify. */
+@@ -583,8 +583,21 @@ static block_header_t * search_suitable_block(control_t * control, int * fli, in
+ }
+ 
+ /* Remove a free block from the free list.*/
++/*CI600: the heap's free bytes and the least there have been, counted as blocks go on and off the free lists.
++ *lv_mem_monitor() walks every block for the first, and LVGL's max_used isn't the second: it adds what was asked
++ *for, takes off what the block had and misses realloc. There is one heap, so one count*/
++size_t _lv_tlsf_free;
++size_t _lv_tlsf_free_least;
++
++static void * least_free(void * p)
++{
++    if(_lv_tlsf_free < _lv_tlsf_free_least) _lv_tlsf_free_least = _lv_tlsf_free;
++    return p;
++}
++
+ static void remove_free_block(control_t * control, block_header_t * block, int fl, int sl)
+ {
++    _lv_tlsf_free -= block_size(block);
+     block_header_t * prev = block->prev_free;
+     block_header_t * next = block->next_free;
+     tlsf_assert(prev && "prev_free field can not be null");
+@@ -611,6 +624,7 @@ static void remove_free_block(control_t * control, block_header_t * block, int f
+ /* Insert a free block into the free block list. */
+ static void insert_free_block(control_t * control, block_header_t * block, int fl, int sl)
+ {
++    _lv_tlsf_free += block_size(block);
+     block_header_t * current = control->blocks[fl][sl];
+     tlsf_assert(current && "free list cannot have a null entry");
+     tlsf_assert(block && "cannot insert a null entry into the free list");
+@@ -1002,6 +1016,7 @@ lv_pool_t lv_tlsf_add_pool(lv_tlsf_t tlsf, void * mem, size_t bytes)
+     block_set_free(block);
+     block_set_prev_used(block);
+     block_insert(tlsf_cast(control_t *, tlsf), block);
++    _lv_tlsf_free_least = _lv_tlsf_free;
+ 
+     /* Split the block to create a zero-size sentinel block. */
+     next = block_link_next(block);
+@@ -1100,7 +1115,7 @@ void * lv_tlsf_malloc(lv_tlsf_t tlsf, size_t size)
+     control_t * control = tlsf_cast(control_t *, tlsf);
+     const size_t adjust = adjust_request_size(size, ALIGN_SIZE);
+     block_header_t * block = block_locate_free(control, adjust);
+-    return block_prepare_used(control, block, adjust);
++    return least_free(block_prepare_used(control, block, adjust));
+ }
+ 
+ void * lv_tlsf_memalign(lv_tlsf_t tlsf, size_t align, size_t size)
+@@ -1240,7 +1255,7 @@ void * lv_tlsf_realloc(lv_tlsf_t tlsf, void * ptr, size_t size)
+         }
+     }
+ 
+-    return p;
++    return least_free(p);
+ }
+ 
+ #endif /* LV_MEM_CUSTOM == 0 */
+diff --git a/src/misc/lv_txt.c b/src/misc/lv_txt.c
+index da7eca0..5fcb91d 100644
+--- a/src/misc/lv_txt.c
++++ b/src/misc/lv_txt.c
+@@ -88,6 +88,14 @@
+  *   GLOBAL FUNCTIONS
+  **********************/
+ 
++/*CI600: the next letter, an ASCII one without the call through _lv_txt_encoded_next, as most of the text is. Text
++ *is laid out again for every strip it's drawn in*/
++static inline uint32_t next_letter(const char * txt, uint32_t * i)
++{
++    if((uint8_t)txt[*i] < 0x80) return (uint8_t)txt[(*i)++];
++    return _lv_txt_encoded_next(txt, i);
++}
++
+ void lv_txt_get_size(lv_point_t * size_res, const char * text, const lv_font_t * font, lv_coord_t letter_space,
+                      lv_coord_t line_space, lv_coord_t max_width, lv_text_flag_t flag)
+ {
+@@ -186,12 +194,12 @@ static uint32_t lv_txt_get_next_word(const char * txt, const lv_font_t * font,
+     uint32_t break_index = NO_BREAK_FOUND; /*only used for "long" words*/
+     uint32_t break_letter_count = 0; /*Number of characters up to the long word break point*/
+ 
+-    letter = _lv_txt_encoded_next(txt, &i_next);
++    letter = next_letter(txt, &i_next);
+     i_next_next = i_next;
+ 
+     /*Obtain the full word, regardless if it fits or not in max_width*/
+     while(txt[i] != '\0') {
+-        letter_next = _lv_txt_encoded_next(txt, &i_next_next);
++        letter_next = next_letter(txt, &i_next_next);
+         word_len++;
+ 
+         /*Handle the recolor command*/
+@@ -492,8 +500,9 @@ char * _lv_txt_set_text_vfmt(const char * fmt, va_list ap)
+ 
+ void _lv_txt_encoded_letter_next_2(const char * txt, uint32_t * letter, uint32_t * letter_next, uint32_t * ofs)
+ {
+-    *letter = _lv_txt_encoded_next(txt, ofs);
+-    *letter_next = *letter != '\0' ? _lv_txt_encoded_next(&txt[*ofs], NULL) : 0;
++    *letter = next_letter(txt, ofs);
++    uint32_t at = *ofs;
++    *letter_next = *letter != '\0' ? next_letter(txt, &at) : 0;
+ }
+ 
+ #if LV_TXT_ENC == LV_TXT_ENC_UTF8
 diff --git a/src/widgets/lv_label.c b/src/widgets/lv_label.c
-index f4fbe01..f3b99f2 100644
+index f4fbe01..48f164e 100644
 --- a/src/widgets/lv_label.c
 +++ b/src/widgets/lv_label.c
 @@ -87,6 +87,9 @@ void lv_label_set_text(lv_obj_t * obj, const char * text)
@@ -120,3 +1164,27 @@ index f4fbe01..f3b99f2 100644
      lv_obj_invalidate(obj);
  
      /*If text is NULL then just refresh with the current text*/
+@@ -797,6 +800,12 @@ static void draw_main(lv_event_t * e)
+     lv_area_t txt_coords;
+     lv_obj_get_content_coords(obj, &txt_coords);
+ 
++    /*CI600: its extra draw size brings it into areas none of its text is in. It has nothing to draw there, so it's
++     *left before the dozen style lookups for how it's drawn*/
++    lv_area_t txt_clip;
++    bool is_common = _lv_area_intersect(&txt_clip, &txt_coords, draw_ctx->clip_area);
++    if(!is_common) return;
++
+     lv_text_flag_t flag = LV_TEXT_FLAG_NONE;
+     if(label->recolor != 0) flag |= LV_TEXT_FLAG_RECOLOR;
+     if(label->expand != 0) flag |= LV_TEXT_FLAG_EXPAND;
+@@ -840,10 +849,6 @@ static void draw_main(lv_event_t * e)
+     lv_draw_label_hint_t * hint = NULL;
+ #endif
+ 
+-    lv_area_t txt_clip;
+-    bool is_common = _lv_area_intersect(&txt_clip, &txt_coords, draw_ctx->clip_area);
+-    if(!is_common) return;
+-
+     if(label->long_mode == LV_LABEL_LONG_WRAP) {
+         lv_coord_t s = lv_obj_get_scroll_top(obj);
+         lv_area_move(&txt_coords, 0, -s);

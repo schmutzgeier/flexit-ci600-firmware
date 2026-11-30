@@ -10,6 +10,9 @@ inputs:
   fallback-ref:
     description: The ESP branch when the ESP repo has none named like this one
     default: panel
+  fetch-depth:
+    description: The history to fetch, 0 for all of it
+    default: '1'
 runs:
   using: composite
   steps:
@@ -41,3 +44,4 @@ runs:
         repository: ${{ steps.pick.outputs.repo }}
         ref: ${{ steps.pick.outputs.ref }}
         path: ${{ inputs.path }}
+        fetch-depth: ${{ inputs.fetch-depth }}

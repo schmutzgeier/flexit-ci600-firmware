@@ -5,9 +5,8 @@
 #include "clock.h"
 #include "mbserver.h"
 #include "room.h"
-#include "settings.h"
 #include "sim.h"
-#include "ui.h"
+#include "ui_int.h"
 #include "unit.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,17 +15,17 @@
 model_t M;
 extern uint32_t stub_ms, stub_rtc;  // board_stub.c
 
-// hw/settings.c isn't linked in
-void settings_load(void) {}
-void settings_touch(bool by_user) { (void) by_user; }
-void settings_poll(void) {}
-void settings_flush(void) {}
+// hw/main.c isn't linked in
+void plat_value_changed(val_t v) { unit_value_changed(v); }
+void plat_action(int a) { unit_action(a); }
 
-static int unhex(const char *h, uint8_t *b) {
+// -1 for a line that isn't hex or doesn't fit
+static int unhex(const char *h, uint8_t *b, int cap) {
   int n = 0;
   while (h[0] && h[1] && h[0] != '\n') {
     unsigned v;
-    sscanf(h, "%2x", &v);
+    if (n == cap || sscanf(h, "%2x", &v) != 1)
+      return -1;
     b[n++] = (uint8_t) v;
     h += 2;
   }
@@ -73,7 +72,11 @@ int main(int argc, char **argv) {
         extra++;
         ours_n = 0;
       }  // we replied where the ESP didn't
-      int n = unhex(hex, q);
+      int n = unhex(hex, q, sizeof q);
+      if (n < 0) {
+        fprintf(stderr, "bad line: %s", line);
+        return 1;
+      }
       frames++;
       if (glued) {
         if (chunk_n + n <= (int) sizeof chunk) {
@@ -85,10 +88,14 @@ int main(int argc, char **argv) {
       ours_n = mb_frame(q, n, ours);
     } else {
       if (glued) {
-        ours_n = mb_chunk(chunk, chunk_n, ours);
+        ours_n = mb_chunk(chunk, chunk_n, pbus_crc_ok(chunk, chunk_n), ours);
         chunk_n = 0;
       }
-      int n = unhex(hex, theirs);
+      int n = unhex(hex, theirs, sizeof theirs);
+      if (n < 0) {
+        fprintf(stderr, "bad line: %s", line);
+        return 1;
+      }
       if (!ours_n)
         missing++;
       else if (ours_n == n && !memcmp(ours, theirs, n))
@@ -116,8 +123,9 @@ int main(int argc, char **argv) {
   unit_second();
   room_second();
   char a[16], b[16], c[16], d[16];
-  printf("model: outdoor %s, supply %s, extract %s, water %s\n", fmt_temp(a, M.t_outdoor, true),
-         fmt_temp(b, M.t_supply, true), fmt_temp(c, M.t_extract, true), fmt_temp(d, M.t_water, true));
+  printf("model: outdoor %s, supply %s, extract %s, water %s\n", fmt_temp(a, sizeof a, M.t_outdoor, true),
+         fmt_temp(b, sizeof b, M.t_supply, true), fmt_temp(c, sizeof c, M.t_extract, true),
+         fmt_temp(d, sizeof d, M.t_water, true));
   printf("       mode %d, supply fan %d%%, rotor %d%%, heating %d%%, cooling %d%%, boost %d min\n", M.mode_now,
          M.fan_sup, M.rotor_pct, M.heat_pct, M.cool_pct, M.boost_left);
   printf("       filter %u h, total %lu h, CX60 %d.%02d, alarms %d, log %d, EC fans %d, water heater %d\n",

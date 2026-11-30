@@ -1,60 +1,50 @@
-// Draws the ESP's weather picture from packages/code/panel/met_scene.h in the ESP repo for a set of weathers
-// and times, as the panel would get it. Writes PPMs to OUTDIR, which make met turns into PNGs and a contact
-// sheet. Prints each one's colour count and packed size. Over 16 colours or 14 KB packed, the ESP sends it as
-// a JPEG.
+// Draws the ESP's weather picture from packages/code/met/met_scene.h in the ESP repo for a set of weathers
+// and times, as the panel shows it with the forecast over it. Writes PPMs to OUTDIR, which make met turns into PNGs
+// and a contact sheet. Prints each one's colour count and packed size, and flags a scene that wanted more than 16
+// colours and had some folded into others. Over 14 KB packed, the ESP sends it as a JPEG.
 //   build/met_render OUTDIR [complete.json from api.met.no]
-#include "met_scene.h"
+#include "met_raster.h"
+#include "met_case.h"
 #include "sim.h"
 #include <cstdio>
 #include <fstream>
-#include <map>
+#include <set>
 #include <sstream>
 #include <vector>
 
 extern "C" unsigned plink_pack_row(const uint8_t *row, unsigned n, uint8_t *out);
 
 using namespace flexit::panel::met;
-
-static const double LAT = 59.9139, LON = 10.7522;  // Oslo
-
-static uint32_t utc(int y, int mo, int d, int h, int mi) {
-  return days_from_civil(y, mo, d) * 86400u + h * 3600u + mi * 60u;
-}
+namespace marks = flexit::panel::marks;
 
 struct Case {
-  const char *name;
+  std::string name;
   uint32_t t;
   Weather w;
   bool forecast = false;
   Options o = {};
-  double lat = LAT, lon = LON;
+  double lat = OSLO_LAT, lon = OSLO_LON;
 };
 
-// Oslo's UTC offset in seconds. CEST from 01:00 UTC on the last Sunday in March to the same in October
-static int offset_at(uint32_t t) {
-  int y = 1970 + (int) (t / 31556952u);  // close enough, summer time starts and ends far from New Year
-  auto last_sunday = [y](int month) {    // 01:00 UTC on it. 1970-01-01 was a Thursday
-    uint32_t d = days_from_civil(y, month, 31);
-    return (d - (d + 4) % 7) * 86400u + 3600;
-  };
-  return t >= last_sunday(3) && t < last_sunday(10) ? 7200 : 3600;
-}
-
-static Weather wx(const char *symbol, float cloud, float rain = 0, float temp = 8, float low = -1, float mid = -1,
-                  float high = -1, float fog = 0, float wind = 3, float thunder = 0) {
+// A weather by its symbol and cloud cover, the rest as it mostly is
+struct Wx {
+  const char *symbol;
+  float cloud, rain = 0, temp = 8, low = 0, mid = 0, high = 0, fog = 0, wind = 3, thunder = 0;
+};
+static Weather wx(const Wx &a) {
   Weather w;
   w.ok = true;
-  snprintf(w.symbol, sizeof w.symbol, "%s", symbol);
-  w.cloud = cloud;
-  w.rain = rain;
-  w.temp = temp;
-  w.cloud_low = low;
-  w.cloud_mid = mid;
-  w.cloud_high = high;
-  w.fog = fog;
-  w.wind = wind;
+  snprintf(w.symbol, sizeof w.symbol, "%s", a.symbol);
+  w.cloud = a.cloud;
+  w.rain = a.rain;
+  w.temp = a.temp;
+  w.cloud_low = a.low;
+  w.cloud_mid = a.mid;
+  w.cloud_high = a.high;
+  w.fog = a.fog;
+  w.wind = a.wind;
   w.wind_from = 200;
-  w.thunder = thunder;
+  w.thunder = a.thunder;
   return w;
 }
 
@@ -65,11 +55,8 @@ static Weather waves(Weather w, float height) {
 }
 
 static void render(const char *dir, const Case &c) {
-  static Scene s;
-  static Sprite sprite[SPRITES];
-  static uint8_t ov[OV_H][W / 4];
-  s.sprite = sprite;
-  s.ov = ov;
+  static SceneBuf sc;
+  Scene &s = sc.s;
   Weather w = c.w;
   if (w.ok && !w.time)
     w.time = c.t / 3600 * 3600;
@@ -81,26 +68,42 @@ static void render(const char *dir, const Case &c) {
                            std::max(0.0f, w.wind + 2 * sinf(i / 3.0f)), (int16_t) (w.wind_from + 20 * i)};
     }
   }
-  build(s, w, c.lat, c.lon, c.t, c.forecast, offset_at(c.t), c.o);
+  build(s, w, c.lat, c.lon, c.t, c.forecast, oslo_offset, c.o);
+  palette(s, nullptr);
   std::vector<uint32_t> img(W * H);
-  for (int y = 0; y < H; y++)
-    row(s, y, &img[y * W]);
-  std::map<uint32_t, int> pal;
-  for (uint32_t p : img)
-    pal.emplace(p, (int) pal.size());
+  std::set<uint8_t> used;
   unsigned packed = 0;
-  if (pal.size() <= 16)
-    for (int y = 0; y < H; y++) {
-      uint8_t r[W / 2], out[W];
-      for (int x = 0; x < W; x += 2)
-        r[x / 2] = (uint8_t) (pal[img[y * W + x]] << 4 | pal[img[y * W + x + 1]]);
-      packed += plink_pack_row(r, W / 2, out);
+  for (int y = 0; y < H; y++) {
+    uint8_t idx[W], r[W / 2], out[W];
+    row(s, y, idx);
+    for (int x = 0; x < W; x++) {
+      img[y * W + x] = s.pal[idx[x]];
+      used.insert(idx[x]);
     }
+    for (int x = 0; x < W; x += 2)
+      r[x / 2] = (uint8_t) (idx[x] << 4 | idx[x + 1]);
+    packed += plink_pack_row(r, W / 2, out);
+  }
+  static marks::Sharp over;  // and the forecast over it, as the panel shows its overlay
+  marks::Layer l = forecast_marks(s, w, c.t, oslo_offset);
+  for (int y0 = 0; y0 < H; y0 += marks::BAND) {
+    marks::draw_sharp(l, over, y0);
+    for (int y = y0; y < std::min(y0 + marks::BAND, H); y++)
+      for (int x = 0; x < W; x++) {
+        uint32_t p = over.px[(y - y0) * W + x], a = p >> 24, &q = img[y * W + x], o = 0;
+        for (int k = 0; k < 24; k += 8)
+          o |= ((p >> k & 255) + (q >> k & 255) * (255 - a) / 255) << k;
+        q = o;
+      }
+  }
   Pos sun = sun_at(c.lat, c.lon, c.t);
   float ph;
   Pos moon = moon_at(c.lat, c.lon, c.t, &ph);
-  printf("%-16s sun %5.1f/%5.1f moon %5.1f/%5.1f phase %.2f  %2zu colours  %s\n", c.name, sun.el, sun.az, moon.el,
-         moon.az, ph, pal.size(), pal.size() <= 16 ? (std::to_string(packed) + " bytes").c_str() : "(too many)");
+  char folded[32] = "";
+  if (s.folded)
+    snprintf(folded, sizeof folded, ", %d more folded in", s.folded);
+  printf("%-16s sun %5.1f/%5.1f moon %5.1f/%5.1f phase %.2f  %2zu colours  %u bytes%s\n", c.name.c_str(), sun.el,
+         sun.az, moon.el, moon.az, ph, used.size(), packed, folded);
   sim_ppm((std::string(dir) + "/" + c.name + ".ppm").c_str(), W, H, img.data());
 }
 
@@ -112,91 +115,167 @@ int main(int argc, char **argv) {
   const char *dir = argv[1];
   sim_mkdir(dir);
   std::vector<Case> cases = {
-      {"01_clear_noon", utc(2026, 6, 21, 11, 0), wx("clearsky_day", 3)},
-      {"02_fair", utc(2026, 10, 19, 11, 30), wx("partlycloudy_day", 45, 0, 8, 30, 15, 10)},
-      {"03_sunset", utc(2026, 10, 19, 15, 45), wx("fair_day", 15, 0, 7, 10, 5, 5)},
-      {"04_blue_hour", utc(2026, 10, 19, 16, 40), wx("fair_night", 20, 0, 5, 5, 10, 10)},
-      {"05_moon_night", utc(2026, 10, 26, 21, 0), wx("clearsky_night", 5, 0, 2)},
-      {"06_overcast_night", utc(2026, 10, 19, 21, 0), wx("cloudy", 100, 0, 6, 90, 60, 20)},
-      {"07_light_rain", utc(2026, 10, 20, 10, 0), wx("lightrain", 92, 0.4f, 9, 85, 50, 20)},
-      {"08_heavy_rain", utc(2026, 10, 20, 13, 0), wx("heavyrain", 100, 6, 10, 100, 80, 40, 0, 9)},
-      {"09_snow", utc(2026, 1, 15, 11, 0), wx("snow", 96, 1, -4, 90, 60, 20)},
-      {"10_thunder", utc(2026, 7, 10, 14, 0), wx("rainandthunder", 90, 3, 18, 80, 70, 30, 0, 5, 60)},
-      {"11_fog", utc(2026, 10, 20, 7, 30), wx("fog", 30, 0, 4, 20, 5, 5, 90)},
-      {"12_cirrus_sunrise", utc(2026, 10, 20, 6, 20), wx("fair_day", 50, 0, 3, 0, 5, 60)},
+      {"01_clear_noon", utc(2026, 6, 21, 11, 0), wx({.symbol = "clearsky_day", .cloud = 3})},
+      {"02_fair", utc(2026, 10, 19, 11, 30),
+       wx({.symbol = "partlycloudy_day", .cloud = 45, .low = 30, .mid = 15, .high = 10})},
+      {"03_sunset", utc(2026, 10, 19, 15, 45),
+       wx({.symbol = "fair_day", .cloud = 15, .temp = 7, .low = 10, .mid = 5, .high = 5})},
+      {"04_blue_hour", utc(2026, 10, 19, 16, 40),
+       wx({.symbol = "fair_night", .cloud = 20, .temp = 5, .low = 5, .mid = 10, .high = 10})},
+      {"05_moon_night", utc(2026, 10, 26, 21, 0), wx({.symbol = "clearsky_night", .cloud = 5, .temp = 2})},
+      {"06_overcast_night", utc(2026, 10, 19, 21, 0),
+       wx({.symbol = "cloudy", .cloud = 100, .temp = 6, .low = 90, .mid = 60, .high = 20})},
+      {"07_light_rain", utc(2026, 10, 20, 10, 0),
+       wx({.symbol = "lightrain", .cloud = 92, .rain = 0.4f, .temp = 9, .low = 85, .mid = 50, .high = 20})},
+      {"08_heavy_rain", utc(2026, 10, 20, 13, 0),
+       wx({.symbol = "heavyrain", .cloud = 100, .rain = 6, .temp = 10, .low = 100, .mid = 80, .high = 40, .wind = 9})},
+      {"09_snow", utc(2026, 1, 15, 11, 0),
+       wx({.symbol = "snow", .cloud = 96, .rain = 1, .temp = -4, .low = 90, .mid = 60, .high = 20})},
+      {"10_thunder", utc(2026, 7, 10, 14, 0),
+       wx({.symbol = "rainandthunder",
+           .cloud = 90,
+           .rain = 3,
+           .temp = 18,
+           .low = 80,
+           .mid = 70,
+           .high = 30,
+           .wind = 5,
+           .thunder = 60})},
+      {"11_fog", utc(2026, 10, 20, 7, 30),
+       wx({.symbol = "fog", .cloud = 30, .temp = 4, .low = 20, .mid = 5, .high = 5, .fog = 90})},
+      {"12_cirrus_sunrise", utc(2026, 10, 20, 6, 20),
+       wx({.symbol = "fair_day", .cloud = 50, .temp = 3, .mid = 5, .high = 60})},
       {"13_no_weather", utc(2026, 10, 19, 11, 30), Weather()},
-      {"15_fair_forecast", utc(2026, 10, 19, 11, 30), wx("partlycloudy_day", 45, 0, 8, 30, 15, 10), true},
-      {"16_night_forecast", utc(2026, 10, 26, 21, 0), wx("clearsky_night", 5, 0, -2), true},
-      {"17_rain_forecast", utc(2026, 10, 20, 10, 0), wx("lightrain", 92, 0.4f, 9, 85, 50, 20), true},
-      {"18_snow_forecast", utc(2026, 1, 15, 11, 0), wx("snow", 96, 1, -4, 90, 60, 20), true},
-      {"19_sunset_forecast", utc(2026, 10, 19, 15, 45), wx("fair_day", 15, 0, 7, 10, 5, 5), true},
+      {"15_fair_forecast", utc(2026, 10, 19, 11, 30),
+       wx({.symbol = "partlycloudy_day", .cloud = 45, .low = 30, .mid = 15, .high = 10}), true},
+      {"16_night_forecast", utc(2026, 10, 26, 21, 0), wx({.symbol = "clearsky_night", .cloud = 5, .temp = -2}), true},
+      {"17_rain_forecast", utc(2026, 10, 20, 10, 0),
+       wx({.symbol = "lightrain", .cloud = 92, .rain = 0.4f, .temp = 9, .low = 85, .mid = 50, .high = 20}), true},
+      {"18_snow_forecast", utc(2026, 1, 15, 11, 0),
+       wx({.symbol = "snow", .cloud = 96, .rain = 1, .temp = -4, .low = 90, .mid = 60, .high = 20}), true},
+      {"19_sunset_forecast", utc(2026, 10, 19, 15, 45),
+       wx({.symbol = "fair_day", .cloud = 15, .temp = 7, .low = 10, .mid = 5, .high = 5}), true},
       // seasons, the sky, signs of life
-      {"21_spring", utc(2026, 4, 20, 10, 0), wx("fair_day", 30, 0, 9, 20, 10, 10)},
-      {"22_winter_bare", utc(2026, 12, 5, 12, 0), wx("cloudy", 90, 0, 3, 80, 40, 10)},
-      {"23_snowy_spruces", utc(2026, 1, 15, 12, 0), wx("fair_day", 20, 0, -8, 10, 10, 10)},
+      {"21_spring", utc(2026, 4, 20, 10, 0),
+       wx({.symbol = "fair_day", .cloud = 30, .temp = 9, .low = 20, .mid = 10, .high = 10})},
+      {"22_winter_bare", utc(2026, 12, 5, 12, 0),
+       wx({.symbol = "cloudy", .cloud = 90, .temp = 3, .low = 80, .mid = 40, .high = 10})},
+      {"23_snowy_spruces", utc(2026, 1, 15, 12, 0),
+       wx({.symbol = "fair_day", .cloud = 20, .temp = -8, .low = 10, .mid = 10, .high = 10})},
       // the base picture, as on the artboard, and who's out in rain, snow and fog
       {"24_full_moon_aurora",
        utc(2027, 1, 21, 18, 0),
-       wx("clearsky_night", 3, 0, 3, 0, 0, 3),
+       wx({.symbol = "clearsky_night", .cloud = 3, .temp = 3, .high = 3}),
        false,
-       {G_HILLS, A_ALWAYS, 30}},
+       {.ground = G_HILLS, .aurora = A_ALWAYS, .heater_pct = 30}},
       {"25_rain_dusk",
        utc(2026, 10, 20, 16, 30),
-       wx("rain", 96, 1.5f, 9, 90, 60, 20, 0, 6),
+       wx({.symbol = "rain", .cloud = 96, .rain = 1.5f, .temp = 9, .low = 90, .mid = 60, .high = 20, .wind = 6}),
        false,
-       {G_HILLS, A_AUTO, 30}},
-      {"26_white_winter", utc(2026, 1, 15, 11, 0), wx("clearsky_day", 3, 0, -8)},
-      {"27_snow_night", utc(2026, 1, 15, 17, 30), wx("snow", 96, 1, -4, 90, 60, 20), false, {G_HILLS, A_AUTO, 30}},
-      {"28_fog_night", utc(2026, 10, 19, 19, 0), wx("fog", 30, 0, 6, 20, 5, 5, 90)},
-      {"29_heather", utc(2026, 8, 20, 11, 0), wx("fair_day", 20, 0, 16, 10, 5, 10)},
-      {"35_gale", utc(2026, 10, 19, 11, 0), wx("fair_day", 30, 0, 10, 20, 10, 10, 0, 15)},
-      {"36_calm", utc(2026, 10, 19, 14, 0), wx("clearsky_day", 3, 0, 9, 0, 0, 3, 0, 0.1f)},
-      {"37_storm", utc(2026, 10, 19, 11, 0), wx("rain", 96, 1.5f, 9, 90, 60, 20, 0, 26)},
-      {"38_waves_forecast", utc(2026, 10, 19, 11, 30), waves(wx("partlycloudy_day", 45, 0, 8, 30, 15, 10, 0, 6), 1.2f),
-       true},
-      {"39_swell", utc(2026, 10, 19, 11, 0), waves(wx("fair_day", 20, 0, 9, 10, 5, 10, 0, 1), 2.5f)},
-      {"30_stars_orion", utc(2027, 1, 20, 22, 0), wx("clearsky_night", 2, 0, -6), false, {G_HILLS, A_OFF}},
-      {"31_aurora", utc(2026, 11, 20, 21, 0), wx("clearsky_night", 5, 0, -7), false, {G_HILLS, A_ALWAYS}, 69.65, 18.96},
-      {"32_rainbow", utc(2026, 8, 12, 15, 30), wx("lightrainshowers_day", 55, 0.6f, 16, 50, 20, 10)},
+       {.ground = G_HILLS, .heater_pct = 30}},
+      {"26_white_winter", utc(2026, 1, 15, 11, 0), wx({.symbol = "clearsky_day", .cloud = 3, .temp = -8})},
+      {"27_snow_night",
+       utc(2026, 1, 15, 17, 30),
+       wx({.symbol = "snow", .cloud = 96, .rain = 1, .temp = -4, .low = 90, .mid = 60, .high = 20}),
+       false,
+       {.ground = G_HILLS, .heater_pct = 30}},
+      {"28_fog_night", utc(2026, 10, 19, 19, 0),
+       wx({.symbol = "fog", .cloud = 30, .temp = 6, .low = 20, .mid = 5, .high = 5, .fog = 90})},
+      {"29_heather", utc(2026, 8, 20, 11, 0),
+       wx({.symbol = "fair_day", .cloud = 20, .temp = 16, .low = 10, .mid = 5, .high = 10})},
+      {"35_gale", utc(2026, 10, 19, 11, 0),
+       wx({.symbol = "fair_day", .cloud = 30, .temp = 10, .low = 20, .mid = 10, .high = 10, .wind = 15})},
+      {"36_calm", utc(2026, 10, 19, 14, 0),
+       wx({.symbol = "clearsky_day", .cloud = 3, .temp = 9, .high = 3, .wind = 0.1f})},
+      {"37_storm", utc(2026, 10, 19, 11, 0),
+       wx({.symbol = "rain", .cloud = 96, .rain = 1.5f, .temp = 9, .low = 90, .mid = 60, .high = 20, .wind = 26})},
+      {"38_waves_forecast", utc(2026, 10, 19, 11, 30),
+       waves(wx({.symbol = "partlycloudy_day", .cloud = 45, .low = 30, .mid = 15, .high = 10, .wind = 6}), 1.2f), true},
+      {"39_swell", utc(2026, 10, 19, 11, 0),
+       waves(wx({.symbol = "fair_day", .cloud = 20, .temp = 9, .low = 10, .mid = 5, .high = 10, .wind = 1}), 2.5f)},
+      {"30_stars_orion",
+       utc(2027, 1, 20, 22, 0),
+       wx({.symbol = "clearsky_night", .cloud = 2, .temp = -6}),
+       false,
+       {G_HILLS, A_OFF}},
+      // the aurora by NOAA's Kp: an evening's in Tromso, a quiet night, a storm, and a storm that only just
+      // reaches Berlin
+      {"31_aurora",
+       utc(2026, 11, 20, 21, 0),
+       wx({.symbol = "clearsky_night", .cloud = 5, .temp = -7}),
+       false,
+       {.ground = G_HILLS, .kp = 3.67f},
+       69.65,
+       18.96},
+      {"31b_aurora_quiet",
+       utc(2026, 11, 20, 21, 0),
+       wx({.symbol = "clearsky_night", .cloud = 5, .temp = -7}),
+       false,
+       {.ground = G_HILLS, .kp = 1},
+       69.65,
+       18.96},
+      {"31c_aurora_storm",
+       utc(2026, 11, 20, 21, 0),
+       wx({.symbol = "clearsky_night", .cloud = 5, .temp = -7}),
+       false,
+       {.ground = G_HILLS, .kp = 7},
+       69.65,
+       18.96},
+      {"31d_aurora_storm_south",
+       utc(2026, 11, 20, 21, 0),
+       wx({.symbol = "clearsky_night", .cloud = 5, .temp = -2}),
+       false,
+       {.ground = G_CITY, .kp = 7.33f},
+       52.52,
+       13.4},
+      {"32_rainbow", utc(2026, 8, 12, 15, 30),
+       wx({.symbol = "lightrainshowers_day", .cloud = 55, .rain = 0.6f, .temp = 16, .low = 50, .mid = 20, .high = 10})},
       {"33_smoke_flag",
        utc(2026, 10, 25, 9, 0),
-       wx("fair_day", 20, 0, 2, 10, 10, 10, 0, 8),
+       wx({.symbol = "fair_day", .cloud = 20, .temp = 2, .low = 10, .mid = 10, .high = 10, .wind = 8}),
        false,
-       {G_HILLS, A_AUTO, 60}},
-      {"34_fireplace", utc(2026, 10, 25, 18, 0), wx("cloudy", 95, 0, 1, 80, 40, 20), false, {G_HILLS, A_AUTO, 0, true}},
-      // holidays
-      {"40_christmas_eve", utc(2026, 12, 24, 16, 0), wx("snow", 95, 0.8f, -3, 90, 60, 20)},
-      {"41_new_year", utc(2026, 12, 31, 23, 30), wx("clearsky_night", 10, 0, -5), false, {G_HILLS, A_OFF}},
-      {"42_easter", utc(2026, 4, 5, 11, 0), wx("clearsky_day", 10, 0, 8)},
-      {"43_may_17", utc(2026, 5, 17, 11, 0), wx("fair_day", 25, 0, 14, 20, 10, 10, 0, 5)},
-      {"44_midsummer", utc(2026, 6, 23, 20, 30), wx("fair_night", 10, 0, 15)},
-      {"45_halloween", utc(2026, 10, 31, 19, 0), wx("clearsky_night", 10, 0, 3)},
-      {"46_pride", utc(2026, 6, 28, 11, 0), wx("fair_day", 25, 0, 19, 15, 10, 10, 0, 5)},
-      {"47_olsok", utc(2026, 7, 29, 12, 0), wx("fair_day", 20, 0, 21, 10, 10, 10, 0, 4)},
-      {"48_election_day", utc(2029, 9, 10, 13, 0), wx("partlycloudy_day", 50, 0, 13, 40, 20, 10, 0, 6)},
+       {.ground = G_HILLS, .heater_pct = 60}},
+      {"34_fireplace",
+       utc(2026, 10, 25, 18, 0),
+       wx({.symbol = "cloudy", .cloud = 95, .temp = 1, .low = 80, .mid = 40, .high = 20}),
+       false,
+       {.ground = G_HILLS, .fireplace = true}},
+  };
+  // holidays
+  std::vector<Case> holidays = {
+      {"40_christmas_eve", utc(2026, 12, 24, 16, 0),
+       wx({.symbol = "snow", .cloud = 95, .rain = 0.8f, .temp = -3, .low = 90, .mid = 60, .high = 20})},
+      {"41_new_year",
+       utc(2026, 12, 31, 23, 30),
+       wx({.symbol = "clearsky_night", .cloud = 10, .temp = -5}),
+       false,
+       {G_HILLS, A_OFF}},
+      {"42_easter", utc(2026, 4, 5, 11, 0), wx({.symbol = "clearsky_day", .cloud = 10})},
+      {"43_may_17", utc(2026, 5, 17, 11, 0),
+       wx({.symbol = "fair_day", .cloud = 25, .temp = 14, .low = 20, .mid = 10, .high = 10, .wind = 5})},
+      {"44_midsummer", utc(2026, 6, 23, 20, 30), wx({.symbol = "fair_night", .cloud = 10, .temp = 15})},
+      {"45_halloween", utc(2026, 10, 31, 19, 0), wx({.symbol = "clearsky_night", .cloud = 10, .temp = 3})},
+      {"45b_halloween_day", utc(2026, 10, 31, 12, 0), wx({.symbol = "fair_day", .cloud = 20, .temp = 7})},
+      {"46_pride", utc(2026, 6, 28, 11, 0),
+       wx({.symbol = "fair_day", .cloud = 25, .temp = 19, .low = 15, .mid = 10, .high = 10, .wind = 5})},
+      {"47_olsok", utc(2026, 7, 29, 12, 0),
+       wx({.symbol = "fair_day", .cloud = 20, .temp = 21, .low = 10, .mid = 10, .high = 10, .wind = 4})},
+      {"48_election_day", utc(2029, 9, 10, 13, 0),
+       wx({.symbol = "partlycloudy_day", .cloud = 50, .temp = 13, .low = 40, .mid = 20, .high = 10, .wind = 6})},
       {"49_kings_day_tromso",
        utc(2026, 2, 21, 11, 0),
-       wx("clearsky_day", 5, 0, -9),
+       wx({.symbol = "clearsky_day", .cloud = 5, .temp = -9}),
        false,
        {G_HILLS, A_AUTO},
        69.65,
        18.96},
   };
+  cases.insert(cases.end(), holidays.begin(), holidays.end());
   if (argc > 2) {  // a real answer, read as the ESP reads it
     std::ifstream in(argv[2]);
     std::stringstream ss;
     ss << in.rdbuf();
-    std::string body = ss.str();
-    std::vector<char> buf(Reader::SIZE + 1);
-    Reader rd(buf.data());
-    for (size_t at = 0, room; at < body.size(); at += room) {
-      char *p = rd.space(room);
-      room = std::min(room, body.size() - at);
-      memcpy(p, body.data() + at, room);
-      if (!rd.got(room))
-        break;
-    }
-    const Weather &w = rd.w;
+    Weather w = read_met(ss.str());
     if (w.ok) {
       printf("parsed: %s %.1f C, clouds %.0f (low %.0f mid %.0f high %.0f) fog %.0f, rain %.1f mm, wind %.1f from "
              "%.0f, thunder %.0f; %d hours\n",
